@@ -29,6 +29,7 @@ if sys.platform == "win32":
 import uvicorn
 
 from backend.app import app as fastapi_app
+from backend.app import register_uvicorn_server
 from backend.core import config
 
 _MUTEX_NAME = "Local\\ThreadsScraperSingleInstanceMutex"
@@ -172,9 +173,11 @@ def main() -> None:
             log_level="info",
         )
     )
+    register_uvicorn_server(server)
     try:
         server.run(sockets=[bound_socket])
     finally:
+        register_uvicorn_server(None)
         stop_event.set()
         try:
             bound_socket.close()

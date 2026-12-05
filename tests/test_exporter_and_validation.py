@@ -371,3 +371,40 @@ class TestRenderXlsx:
         expected = f"'{dangerous_text}".replace("\r", "\n")
         assert text_val == expected
         assert root.findall(".//main:hyperlinks/main:hyperlink", ns) == []
+
+
+class TestDottedUsernameSaveAndLoad:
+    """測試含句點帳號（如 rise.nishino）之存檔路徑、讀取與舊檔名相容性。"""
+
+    def test_save_all_formats_preserves_dotted_username_and_loads(
+        self, sample_collected_posts: dict[str, dict[str, Any]]
+    ) -> None:
+        """save_all_formats 不得因帳號含句點而截斷檔名。"""
+        username = "rise.nishino"
+        output_base = exporter.account_json_path(username)
+        paths = exporter.save_all_formats(output_base, username, sample_collected_posts)
+
+        assert paths["json"].name == "threads_rise.nishino.json"
+        assert paths["md"].name == "threads_rise.nishino.md"
+        assert paths["html"].name == "threads_rise.nishino.html"
+        assert paths["json"].is_file()
+
+        loaded = exporter.load_account_payload(username)
+        assert loaded["username"] == username
+        assert loaded["total_posts"] == 2
+
+    def test_load_account_payload_fallbacks_to_legacy_truncated_json(
+        self, sample_collected_posts: dict[str, dict[str, Any]]
+    ) -> None:
+        """若舊版已產生截斷檔名（如 threads_rise.json），仍可正常載入。"""
+        legacy_dir = config.DATA_DIR / "rise.nishino"
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        payload = exporter.build_result_payload("rise.nishino", sample_collected_posts)
+        (legacy_dir / "threads_rise.json").write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+
+        loaded = exporter.load_account_payload("rise.nishino")
+        assert loaded["username"] == "rise.nishino"
+        assert loaded["total_posts"] == 2
+

@@ -568,3 +568,28 @@ class TestAccountsEndpoints:
 
         gate.set()
         _wait_until_not_busy(api_client)
+
+
+class TestSystemShutdown:
+    """測試安全關閉端點 /api/system/shutdown。"""
+
+    def test_shutdown_requires_xhr_header_and_sets_should_exit(
+        self, api_client: TestClient
+    ) -> None:
+        """缺少 X-Requested-With 應回 403；合法呼叫應回 200 並觸發 server.should_exit。"""
+        no_xhr = api_client.post("/api/system/shutdown")
+        assert no_xhr.status_code == 403
+
+        class DummyServer:
+            should_exit = False
+
+        dummy = DummyServer()
+        backend_app.register_uvicorn_server(dummy)
+        try:
+            resp = api_client.post("/api/system/shutdown", headers=_XHR_HEADERS)
+            assert resp.status_code == 200
+            assert resp.json() == {"status": "shutting_down"}
+            time.sleep(0.35)
+            assert dummy.should_exit is True
+        finally:
+            backend_app.register_uvicorn_server(None)

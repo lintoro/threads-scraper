@@ -701,10 +701,14 @@ def save_all_formats(
     """原子寫入 .json、.md 與 .html 三種格式，並回傳對應路徑。"""
     output_base.parent.mkdir(parents=True, exist_ok=True)
     payload = build_result_payload(username, collected)
-    stem = output_base.with_suffix("")
-    json_path = stem.with_suffix(".json")
-    md_path = stem.with_suffix(".md")
-    html_path = stem.with_suffix(".html")
+    # 避免帳號含句點（如 rise.nishino）時，stem.with_suffix(".json") 誤將 .nishino 視為副檔名覆寫
+    if output_base.suffix.lower() in {".json", ".md", ".html"}:
+        base_str = str(output_base.with_suffix(""))
+    else:
+        base_str = str(output_base)
+    json_path = Path(f"{base_str}.json")
+    md_path = Path(f"{base_str}.md")
+    html_path = Path(f"{base_str}.html")
 
     _atomic_write_text(json_path, json.dumps(payload, ensure_ascii=False, indent=2))
     _atomic_write_text(md_path, render_markdown(payload))
@@ -717,6 +721,20 @@ def account_json_path(username: str) -> Path:
     """取得指定帳號快取 JSON 檔案路徑（經帳號安全驗證）。"""
     safe_user = validate_username(username)
     return config.DATA_DIR / safe_user / f"threads_{safe_user}.json"
+
+
+def _resolve_existing_account_json(username: str) -> Path | None:
+    """尋找帳號快取 JSON；若無標準檔名則相容舊版截斷檔名（如 threads_rise.json）。"""
+    safe_user = validate_username(username)
+    preferred = config.DATA_DIR / safe_user / f"threads_{safe_user}.json"
+    if preferred.is_file():
+        return preferred
+    account_dir = config.DATA_DIR / safe_user
+    if account_dir.is_dir():
+        candidates = sorted(account_dir.glob("threads_*.json"))
+        if candidates:
+            return candidates[0]
+    return None
 
 
 def list_cached_accounts() -> list[dict[str, Any]]:
@@ -754,8 +772,8 @@ def list_cached_accounts() -> list[dict[str, Any]]:
 
 def load_account_payload(username: str) -> dict[str, Any]:
     """讀取指定帳號的完整快取 JSON 資料，不存在時拋出 FileNotFoundError。"""
-    json_path = account_json_path(username)
-    if not json_path.is_file():
+    json_path = _resolve_existing_account_json(username)
+    if json_path is None:
         raise FileNotFoundError(f"找不到帳號 @{username.lstrip('@').strip().lower()} 的快取資料")
     return json.loads(json_path.read_text(encoding="utf-8"))
 

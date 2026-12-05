@@ -136,6 +136,13 @@ _confirm_decision: str | None = None
 _CONFIRM_TIMEOUT_SEC = 600.0
 _active_bg_task: asyncio.Task[None] | None = None
 _active_scrape_username: str | None = None
+_uvicorn_server: Any = None
+
+
+def register_uvicorn_server(server: Any) -> None:
+    """註冊目前執行中的 Uvicorn Server 實例，供安全關閉端點觸發優雅退出。"""
+    global _uvicorn_server
+    _uvicorn_server = server
 
 
 def _now_iso() -> str:
@@ -1010,3 +1017,21 @@ async def delete_account(username: str) -> dict[str, Any]:
         ) from exc
 
     return {"deleted": True, "username": valid_user}
+
+
+async def _trigger_graceful_shutdown() -> None:
+    """短暫延遲讓 HTTP 回應送達前端後，通知 Uvicorn 優雅退出。"""
+    await asyncio.sleep(0.25)
+    if _uvicorn_server is not None:
+        _uvicorn_server.should_exit = True
+
+
+@app.post("/api/system/shutdown")
+async def shutdown_system() -> dict[str, str]:
+    """安全關閉本機服務：先中止進行中任務並清理瀏覽器，再優雅結束伺服器。"""
+    if _is_busy():
+        _cancel_event.set()
+        _confirm_event.set()
+        _task_state.add_log("warn", "收到安全關閉指令，正在中止任務並結束服務...")
+    asyncio.create_task(_trigger_graceful_shutdown())
+    return {"status": "shutting_down"}

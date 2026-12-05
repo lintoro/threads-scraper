@@ -36,3 +36,8 @@
 ### Issue #008：服務關閉殘留孤兒 Chrome 造成下次 `ProcessSingleton` 鎖死
 - **現象**：爬蟲或登入視窗進行中若強制關閉伺服器，背景開啟的 Chrome 進程可能殘留並持續鎖定 `.browser_profile/`。
 - **解法**：在 `backend/core/scraper.py` 追蹤 `_active_contexts` 與 `_active_playwrights`，並於 FastAPI `lifespan` shutdown 階段設定取消事件且限時呼叫 `await close_active_browsers(timeout=3.0)` 強制清理。
+
+### Issue #009：帳號名稱含句點（如 `rise.nishino`）時，快取清單看得到卻找不到資料
+- **現象**：右側快取清單顯示 `@rise.nishino`（251 篇），但點擊「載入檢視」或「匯出」時回傳 404「找不到帳號 @rise.nishino 的快取資料」。
+- **根因**：`save_all_formats()` 原先使用 `stem = output_base.with_suffix("")` 去除 `.json` 後，又對 `stem` 呼叫 `stem.with_suffix(".json")`，導致 `threads_rise.nishino` 中的 `.nishino` 被 `Path.with_suffix` 誤認為副檔名而覆寫為 `threads_rise.json`。`list_cached_accounts()` 以萬用字元 `threads_*.json` 讀得到，但 `load_account_payload()` 找 `threads_rise.nishino.json` 卻失敗。
+- **解法**：`save_all_formats()` 改用字串基底組合 `.json` / `.md` / `.html`（不再對無副檔名 `stem` 呼叫 `with_suffix`）；同時於 `load_account_payload()` 加入 `_resolve_existing_account_json()` 向下相容已產出的舊截斷檔名。

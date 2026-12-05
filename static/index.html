@@ -118,6 +118,7 @@
         <span id="pill-login" class="pill"><span class="dot"></span><span id="txt-login">檢查登入態中...</span></span>
         <span id="pill-busy" class="pill"><span class="dot"></span><span id="txt-busy">狀態檢查中...</span></span>
         <button id="btn-login" type="button" class="btn btn-primary">開啟 Threads 登入視窗</button>
+        <button id="btn-shutdown" type="button" class="btn btn-danger">安全關閉</button>
       </div>
     </header>
 
@@ -671,6 +672,27 @@
         }
       }
 
+      async function handleShutdown() {
+        const btn = $("btn-shutdown");
+        btn.disabled = true;
+        btn.textContent = "正在安全關閉...";
+        stopPolling();
+        updateBusyControls(true);
+        $("btn-cancel").disabled = true;
+        try {
+          await apiRequest("/api/system/shutdown", { method: "POST" });
+          $("txt-busy").textContent = "服務已關閉";
+          $("pill-busy").className = "pill";
+          btn.textContent = "已安全關閉";
+          showAlert("success", "服務已安全關閉，您現在可以放心關閉此瀏覽器分頁。");
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = "安全關閉";
+          updateBusyControls(false);
+          showAlert("error", `安全關閉失敗：${err.message}`);
+        }
+      }
+
       async function handleOpenLogin() {
         hideAlert();
         updateBusyControls(true);
@@ -953,6 +975,7 @@
       function bindEvents() {
         $("alert-close").addEventListener("click", hideAlert);
         $("btn-login").addEventListener("click", handleOpenLogin);
+        $("btn-shutdown").addEventListener("click", handleShutdown);
         $("scrape-form").addEventListener("submit", handleStartScrape);
         $("btn-cancel").addEventListener("click", handleCancelTask);
         $("btn-refresh-accounts").addEventListener("click", refreshAccounts);
