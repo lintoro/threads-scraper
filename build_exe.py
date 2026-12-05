@@ -115,6 +115,11 @@ def main() -> int:
     if spec_file.exists():
         spec_file.unlink(missing_ok=True)
 
+    # 同步將使用者操作手冊複製到 dist/ 與主程式並排
+    manual_src = BASE_DIR / "操作手冊.md"
+    if manual_src.is_file():
+        shutil.copy2(manual_src, dist_dir / "操作手冊.md")
+
     size_mb = exe_path.stat().st_size / (1024 * 1024)
     print(f"打包成功：{exe_path}（{size_mb:.1f} MB）")
     return 0
