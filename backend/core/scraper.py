@@ -227,6 +227,49 @@ def filter_by_date(
     return filtered
 
 
+_CATEGORY_PRIORITY: dict[str, int] = {
+    "threads": 0,
+    "replies": 1,
+    "media": 2,
+    "reposts": 3,
+}
+
+
+def deduplicate_cross_categories(
+    collected: dict[str, dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """跨分類去重：依 串文 > 回覆 > 影音內容 > 轉發 優先序合併相同貼文 ID。"""
+    by_post_id: dict[str, tuple[str, dict[str, Any]]] = {}
+    for key, post in collected.items():
+        post_id = str(post.get("id") or "")
+        if not post_id:
+            by_post_id[key] = (key, post)
+            continue
+
+        existing = by_post_id.get(post_id)
+        if existing is None:
+            by_post_id[post_id] = (key, post)
+            continue
+
+        _cur_key, cur_post = existing
+        cur_prio = _CATEGORY_PRIORITY.get(str(cur_post.get("category") or ""), 99)
+        new_prio = _CATEGORY_PRIORITY.get(str(post.get("category") or ""), 99)
+        if new_prio < cur_prio:
+            merged_media = list(
+                dict.fromkeys([*(post.get("media_urls") or []), *(cur_post.get("media_urls") or [])])
+            )
+            winner = dict(post)
+            winner["media_urls"] = merged_media
+            by_post_id[post_id] = (key, winner)
+        else:
+            merged_media = list(
+                dict.fromkeys([*(cur_post.get("media_urls") or []), *(post.get("media_urls") or [])])
+            )
+            cur_post["media_urls"] = merged_media
+
+    return {k: v for k, v in by_post_id.values()}
+
+
 def _emit(
     on_progress: ProgressCallback | None,
     stage: str,
@@ -880,6 +923,16 @@ async def scrape_account_async(
             cancelled = True
 
         final_posts = filter_by_date(collected, since_ts, until_ts)
+        before_dedup = len(final_posts)
+        final_posts = deduplicate_cross_categories(final_posts)
+        removed_dups = before_dedup - len(final_posts)
+        if removed_dups > 0:
+            _emit(
+                on_progress,
+                "exporting",
+                f"已自動排除跨分類重複貼文 {removed_dups} 篇，保留 {len(final_posts)} 篇。",
+                loaded_count=len(final_posts),
+            )
 
         if will_expand and not cancelled and not page_closed and not page.is_closed():
             try:
@@ -926,7 +979,9 @@ async def scrape_account_async(
     except asyncio.CancelledError:
         cancelled = True
         if browser_launched:
-            final_posts = filter_by_date(collected, since_ts, until_ts)
+            final_posts = deduplicate_cross_categories(
+                filter_by_date(collected, since_ts, until_ts)
+            )
             paths = save_all_formats(target_output, safe_user, final_posts)
             return {
                 "username": safe_user,

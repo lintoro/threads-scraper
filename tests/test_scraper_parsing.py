@@ -14,6 +14,7 @@ from backend.core import scraper
 from backend.core.config import TAIPEI_TZ
 from backend.core.scraper import (
     TAB_ROUTES,
+    deduplicate_cross_categories,
     extract_posts_from_json,
     filter_by_date,
     parse_date_bound,
@@ -433,3 +434,49 @@ class TestScrapeAccountConfirmThreshold:
         saved = json.loads(output_json.read_text(encoding="utf-8"))
         assert saved["total_posts"] == 4
         assert batch_idx == 2  # 第 3 批未再繼續捲動
+
+
+class TestDeduplicateCrossCategories:
+    """測試跨分類貼文自動去重邏輯（串文 > 回覆 > 影音內容 > 轉發）。"""
+
+    def test_dedup_keeps_higher_priority_category_and_merges_media(self) -> None:
+        """同 ID 貼文同時出現在串文與影音內容時，應只保留串文並合併 media_urls。"""
+        collected: dict[str, dict[str, Any]] = {
+            "media:100": {
+                "id": "100",
+                "category": "media",
+                "text": "帶圖串文",
+                "media_urls": ["https://cdn.example.com/a.jpg"],
+            },
+            "threads:100": {
+                "id": "100",
+                "category": "threads",
+                "text": "帶圖串文",
+                "media_urls": ["https://cdn.example.com/b.jpg"],
+            },
+            "media:200": {
+                "id": "200",
+                "category": "media",
+                "text": "帶圖回覆",
+                "media_urls": ["https://cdn.example.com/c.jpg"],
+            },
+            "replies:200": {
+                "id": "200",
+                "category": "replies",
+                "text": "帶圖回覆",
+                "media_urls": [],
+            },
+            "reposts:300": {
+                "id": "300",
+                "category": "reposts",
+                "text": "他人轉發",
+                "media_urls": [],
+            },
+        }
+        deduped = deduplicate_cross_categories(collected)
+        assert set(deduped.keys()) == {"threads:100", "replies:200", "reposts:300"}
+        assert deduped["threads:100"]["media_urls"] == [
+            "https://cdn.example.com/b.jpg",
+            "https://cdn.example.com/a.jpg",
+        ]
+        assert deduped["replies:200"]["media_urls"] == ["https://cdn.example.com/c.jpg"]

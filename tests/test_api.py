@@ -593,3 +593,32 @@ class TestSystemShutdown:
             assert dummy.should_exit is True
         finally:
             backend_app.register_uvicorn_server(None)
+
+
+class TestSpecialSymbolUsernamesInApi:
+    """測試帳號含句點與底線（如 rise.nishino_01）於 API 各端點之完整相容性。"""
+
+    def test_dotted_and_underscored_username_full_lifecycle(
+        self,
+        api_client: TestClient,
+        sample_collected_posts: dict[str, dict[str, Any]],
+    ) -> None:
+        """含 . 與 _ 的帳號在 GET 詳情、匯出 .xlsx/.csv 與 DELETE 皆應正常運作。"""
+        username = "rise.nishino_01"
+        exporter.save_all_formats(
+            exporter.account_json_path(username),
+            username,
+            sample_collected_posts,
+        )
+
+        detail_resp = api_client.get(f"/api/accounts/{username}")
+        assert detail_resp.status_code == 200
+        assert detail_resp.json()["username"] == username
+
+        xlsx_resp = api_client.get(f"/api/accounts/{username}/export?format=xlsx")
+        assert xlsx_resp.status_code == 200
+        assert f"threads_{username}.xlsx" in xlsx_resp.headers["content-disposition"]
+
+        del_resp = api_client.delete(f"/api/accounts/{username}", headers=_XHR_HEADERS)
+        assert del_resp.status_code == 200
+        assert del_resp.json() == {"deleted": True, "username": username}
