@@ -1,0 +1,18 @@
+[project]
+name = "threads-scraper"
+version = "0.1.0"
+description = "使用 Playwright 攔截 Threads 公開帳號貼文並匯出為 JSON"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.165.1",
+    "httpx>=0.29.0",
+    "playwright>=1.48.0",
+    "pytest>=9.2.0",
+    "uvicorn>=0.55.0",
+]
+
+[dependency-groups]
+dev = [
+    "pyinstaller>=6.22.3",
+    "ruff>=0.17.6",
+]

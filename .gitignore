@@ -1,0 +1,22 @@
+# Python 虛擬環境與快取
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# 瀏覽器登入設定檔 (含敏感 Cookie / Session，嚴禁上推)
+.browser_profile/
+
+# 抓取產出檔案與專屬收藏資料夾
+收藏資料/
+threads_*
+
+# PyInstaller 打包產物與暫存
+dist/
+build/
+*.spec
+*.exe
+
+# 本機單實例鎖定檔
+.app.lock

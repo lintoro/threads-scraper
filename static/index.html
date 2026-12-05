@@ -1,0 +1,1010 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Threads 帳號貼文擷取與匯出儀表板 v2.0</title>
+  <style>
+    :root {
+      --bg: #f1f5f9; --card: #ffffff; --border: #e2e8f0; --text: #0f172a; --muted: #64748b;
+      --accent: #2563eb; --accent-hover: #1d4ed8; --accent-soft: #eff6ff;
+      --ok: #15803d; --ok-bg: #dcfce7; --warn: #b45309; --warn-bg: #fef3c7;
+      --danger: #b91c1c; --danger-bg: #fee2e2; --radius: 12px;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei", sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; font-size: 14px; }
+    .container { max-width: 1180px; margin: 0 auto; padding: 20px 16px 64px; }
+    .topbar { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 20px; box-shadow: var(--shadow); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px; margin-bottom: 16px; }
+    .brand h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
+    .brand p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+    .status-group { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .pill { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 500; border: 1px solid var(--border); background: #f8fafc; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+    .pill.ok { background: var(--ok-bg); color: var(--ok); border-color: #bbf7d0; }
+    .pill.ok .dot { background: #16a34a; }
+    .pill.warn { background: var(--warn-bg); color: var(--warn); border-color: #fde68a; }
+    .pill.warn .dot { background: #d97706; }
+    .pill.err { background: var(--danger-bg); color: var(--danger); border-color: #fecaca; }
+    .pill.err .dot { background: #dc2626; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 14px; border-radius: 9px; border: 1px solid var(--border); background: var(--card); color: var(--text); font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none; transition: background 0.15s, border-color 0.15s, opacity 0.15s; }
+    .btn:hover:not(:disabled) { background: #f8fafc; border-color: #cbd5e1; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn-danger { background: #fff; border-color: #fecaca; color: var(--danger); }
+    .btn-danger:hover:not(:disabled) { background: var(--danger-bg); }
+    .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
+    .alert { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 12px 16px; border-radius: var(--radius); border: 1px solid var(--border); margin-bottom: 16px; font-size: 13.5px; }
+    .alert.error { background: var(--danger-bg); color: var(--danger); border-color: #fecaca; }
+    .alert.success { background: var(--ok-bg); color: var(--ok); border-color: #bbf7d0; }
+    .alert.info { background: var(--accent-soft); color: var(--accent); border-color: #bfdbfe; }
+    .alert-close { background: transparent; border: none; color: inherit; font-size: 16px; cursor: pointer; padding: 0 4px; line-height: 1; }
+    .grid-2 { display: grid; grid-template-columns: 1.08fr 0.92fr; gap: 16px; margin-bottom: 16px; }
+    .panel { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; box-shadow: var(--shadow); }
+    .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
+    .panel-title { margin: 0; font-size: 16px; font-weight: 700; }
+    .field { margin-bottom: 12px; }
+    .field label.lbl { display: block; font-size: 13px; font-weight: 600; margin-bottom: 5px; }
+    .input, select { width: 100%; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; background: #fff; color: var(--text); }
+    .input:focus, select:focus { outline: 2px solid #bfdbfe; border-color: var(--accent); }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .check-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+    .check-chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border: 1px solid var(--border); border-radius: 8px; background: #f8fafc; font-size: 13px; cursor: pointer; user-select: none; }
+    .check-inline { display: flex; align-items: center; gap: 8px; font-size: 13.5px; cursor: pointer; }
+    .hint { font-size: 12px; color: var(--muted); margin-top: 3px; }
+    .account-list { display: flex; flex-direction: column; gap: 10px; max-height: 370px; overflow-y: auto; }
+    .account-item { border: 1px solid var(--border); border-radius: 10px; padding: 11px 13px; display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #f8fafc; }
+    .account-item.active { border-color: var(--accent); background: var(--accent-soft); }
+    .account-meta strong { font-size: 14px; display: block; }
+    .account-meta span { font-size: 12px; color: var(--muted); }
+    .account-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; flex-shrink: 0; }
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.55); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 1000; }
+    .modal-dialog { width: 100%; max-width: 460px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; box-shadow: 0 20px 40px rgba(15, 23, 42, 0.22); }
+    .modal-title { margin: 0 0 8px; font-size: 17px; font-weight: 700; }
+    .modal-body { margin: 0 0 18px; font-size: 14px; color: var(--text); line-height: 1.6; white-space: pre-wrap; }
+    .modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+    .progress-panel { margin-bottom: 16px; }
+    .progress-bar-wrap { height: 11px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin: 10px 0; }
+    .progress-bar-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.25s ease; }
+    .progress-bar-fill.done { background: #16a34a; }
+    .progress-bar-fill.failed { background: #dc2626; }
+    .progress-stats { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+    .log-box { background: #0f172a; color: #e2e8f0; border-radius: 9px; padding: 10px 12px; font-family: Consolas, "Courier New", monospace; font-size: 12px; max-height: 175px; overflow-y: auto; line-height: 1.5; }
+    .log-line { margin-bottom: 2px; word-break: break-word; }
+    .log-line.warn { color: #fcd34d; }
+    .log-line.error { color: #fca5a5; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 14px 0; }
+    .kpi-card { background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+    .kpi-card .k-label { font-size: 12px; color: var(--muted); }
+    .kpi-card .k-val { font-size: 20px; font-weight: 700; margin-top: 2px; }
+    .export-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .tab-btn { padding: 7px 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--card); color: var(--text); font-size: 13px; cursor: pointer; }
+    .tab-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+    .toolbar input { flex: 1; min-width: 220px; }
+    .toolbar select { width: auto; min-width: 155px; }
+    .count-badge { display: inline-flex; align-items: center; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: #f8fafc; color: var(--muted); font-size: 13px; }
+    .post-card { border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin-bottom: 12px; background: #fff; }
+    .post-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; font-size: 13px; color: var(--muted); }
+    .post-head a, .viewer-meta a { color: var(--accent); text-decoration: none; font-weight: 500; }
+    .post-head a:hover, .viewer-meta a:hover { text-decoration: underline; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; background: var(--accent-soft); color: var(--accent); margin-right: 6px; }
+    .badge-thread { background: #ede9fe; color: #6d28d9; }
+    .post-text { white-space: pre-wrap; word-break: break-word; font-size: 15px; margin-bottom: 12px; }
+    .extra-links { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+    .media-link { display: inline-block; font-size: 13px; padding: 4px 10px; background: var(--accent-soft); color: var(--accent); border-radius: 6px; text-decoration: none; }
+    .media-link:hover { text-decoration: underline; }
+    .post-stats { display: flex; gap: 16px; font-size: 13px; color: var(--muted); border-top: 1px solid var(--border); padding-top: 9px; }
+    .pagination { display: flex; justify-content: center; align-items: center; gap: 12px; margin-top: 16px; }
+    .empty-state { text-align: center; padding: 28px 16px; color: var(--muted); background: #f8fafc; border: 1px dashed var(--border); border-radius: 10px; }
+    mark { background: #fef08a; color: #0f172a; padding: 0 2px; border-radius: 3px; }
+    .hidden { display: none !important; }
+    @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+    @media (max-width: 760px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+    @media (max-width: 520px) { .row-2 { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div class="brand">
+        <h1>Threads 帳號貼文擷取與匯出儀表板</h1>
+        <p>本機安全模式 · 零外部依賴 · 支援即時抓取、帳號快取管理與多格式匯出</p>
+      </div>
+      <div class="status-group">
+        <span id="pill-browser" class="pill"><span class="dot"></span><span id="txt-browser">檢查瀏覽器環境中...</span></span>
+        <span id="pill-login" class="pill"><span class="dot"></span><span id="txt-login">檢查登入態中...</span></span>
+        <span id="pill-busy" class="pill"><span class="dot"></span><span id="txt-busy">狀態檢查中...</span></span>
+        <button id="btn-login" type="button" class="btn btn-primary">開啟 Threads 登入視窗</button>
+      </div>
+    </header>
+
+    <div id="alert-box" class="alert hidden" role="alert">
+      <span id="alert-msg"></span>
+      <button id="alert-close" type="button" class="alert-close" aria-label="關閉訊息">×</button>
+    </div>
+
+    <div class="grid-2">
+      <section class="panel" aria-label="任務設定表單">
+        <div class="panel-head"><h2 class="panel-title">新增抓取任務</h2></div>
+        <form id="scrape-form">
+          <div class="field">
+            <label class="lbl" for="input-username">目標 Threads 帳號 ID</label>
+            <input id="input-username" class="input" type="text" placeholder="例如 zuck 或 @zuck" required autocomplete="off" />
+            <div class="hint">僅限英數字、底線與句點（不可含路徑符號或尾隨句點）</div>
+          </div>
+          <div class="field">
+            <label class="lbl">擷取分類（至少選擇一項）</label>
+            <div class="check-grid" id="tabs-checkboxes">
+              <label class="check-chip"><input type="checkbox" name="tab" value="threads" checked /> 串文</label>
+              <label class="check-chip"><input type="checkbox" name="tab" value="replies" /> 回覆</label>
+              <label class="check-chip"><input type="checkbox" name="tab" value="media" /> 影音內容</label>
+              <label class="check-chip"><input type="checkbox" name="tab" value="reposts" /> 轉發</label>
+            </div>
+          </div>
+          <div class="row-2 field">
+            <div><label class="lbl" for="input-since">起始日期（選填）</label><input id="input-since" class="input" type="date" /></div>
+            <div><label class="lbl" for="input-until">結束日期（選填）</label><input id="input-until" class="input" type="date" /></div>
+          </div>
+          <div class="row-2 field" style="align-items: start;">
+            <div>
+              <label class="check-inline" style="margin-bottom: 6px;"><input id="input-expand" type="checkbox" /><span>自動展開長串文（合併續篇）</span></label>
+              <label class="check-inline"><input id="input-show-browser" type="checkbox" /><span>顯示瀏覽器視窗（除錯用）</span></label>
+              <div class="hint">預設以無頭背景執行；展開長串文僅在勾選「串文」時生效</div>
+            </div>
+            <div class="row-2">
+              <div>
+                <label class="lbl" for="input-max-idle">空轉上限 (1~50)</label>
+                <input id="input-max-idle" class="input" type="number" min="1" max="50" value="6" />
+              </div>
+              <div>
+                <label class="lbl" for="input-confirm-threshold">達 N 則暫停提醒</label>
+                <input id="input-confirm-threshold" class="input" type="number" min="0" max="50000" value="500" />
+                <div class="hint">預設 500，設 0 關閉</div>
+              </div>
+            </div>
+          </div>
+          <button id="btn-start" type="submit" class="btn btn-primary" style="width: 100%; margin-top: 6px;">開始抓取</button>
+        </form>
+      </section>
+
+      <section class="panel" aria-label="已存帳號快取清單">
+        <div class="panel-head">
+          <h2 class="panel-title">已存帳號快取（<span id="accounts-count">0</span>）</h2>
+          <button id="btn-refresh-accounts" type="button" class="btn btn-sm">重新整理</button>
+        </div>
+        <div id="accounts-list" class="account-list"><div class="empty-state">載入快取清單中...</div></div>
+      </section>
+    </div>
+
+    <section id="progress-panel" class="panel progress-panel hidden" aria-label="即時進度與記錄">
+      <div class="panel-head">
+        <h2 class="panel-title">任務執行狀態：<span id="prog-title">待機中</span></h2>
+        <button id="btn-cancel" type="button" class="btn btn-danger btn-sm">停止並儲存</button>
+      </div>
+      <div class="progress-bar-wrap"><div id="prog-bar" class="progress-bar-fill"></div></div>
+      <div class="progress-stats">
+        <span>進度：<strong id="prog-pct">0%</strong></span>
+        <span>階段：<strong id="prog-stage">-</strong></span>
+        <span>目前分頁：<strong id="prog-tab">-</strong></span>
+        <span>已暫存：<strong id="prog-count">0 篇</strong></span>
+        <span>最舊貼文時間：<strong id="prog-oldest">-</strong></span>
+      </div>
+      <div id="prog-export" class="export-bar hidden" style="margin-top: 8px; margin-bottom: 10px; padding-bottom: 10px;">
+        <span style="font-weight: 600; font-size: 13px; color: var(--muted);">立即下載結果：</span>
+        <a id="prog-exp-md" class="btn btn-sm" href="#">Markdown</a>
+        <a id="prog-exp-xlsx" class="btn btn-sm" href="#">Excel (.xlsx)</a>
+        <a id="prog-exp-csv" class="btn btn-sm" href="#">CSV</a>
+        <a id="prog-exp-json" class="btn btn-sm" href="#">JSON</a>
+      </div>
+      <div id="log-box" class="log-box" aria-live="polite"></div>
+    </section>
+
+    <section class="panel" aria-label="貼文瀏覽與匯出儀表板">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title" id="viewer-title">貼文瀏覽與匯出</h2>
+          <div id="viewer-meta" class="viewer-meta" style="font-size: 13px; color: var(--muted);"></div>
+        </div>
+      </div>
+      <div id="viewer-empty" class="empty-state">尚未載入帳號資料。請從上方「已存帳號快取」點選「載入檢視」，或發起新的抓取任務。</div>
+      <div id="viewer-content" class="hidden">
+        <div class="kpi-grid">
+          <div class="kpi-card"><div class="k-label">總貼文數</div><div class="k-val" id="kpi-total">0</div></div>
+          <div class="kpi-card"><div class="k-label">串文</div><div class="k-val" id="kpi-threads">0</div></div>
+          <div class="kpi-card"><div class="k-label">回覆</div><div class="k-val" id="kpi-replies">0</div></div>
+          <div class="kpi-card"><div class="k-label">影音內容</div><div class="k-val" id="kpi-media">0</div></div>
+          <div class="kpi-card"><div class="k-label">轉發</div><div class="k-val" id="kpi-reposts">0</div></div>
+        </div>
+        <div class="export-bar">
+          <span style="font-weight: 600; font-size: 13px; color: var(--muted);">匯出下載：</span>
+          <a id="exp-json" class="btn btn-sm" href="#">下載 JSON</a>
+          <a id="exp-md" class="btn btn-sm" href="#">下載 Markdown</a>
+          <a id="exp-xlsx" class="btn btn-sm" href="#">下載 Excel (.xlsx)</a>
+          <a id="exp-csv" class="btn btn-sm" href="#">下載 CSV</a>
+          <a id="exp-html" class="btn btn-sm" href="#">下載離線 HTML</a>
+        </div>
+        <div id="viewer-tabs" class="tabs"></div>
+        <div class="toolbar">
+          <input id="viewer-search" class="input" type="search" placeholder="搜尋貼文內文或原作者關鍵字..." />
+          <select id="viewer-sort" aria-label="貼文排序方式">
+            <option value="newest">最新發佈優先</option>
+            <option value="oldest">最舊發佈優先</option>
+            <option value="likes">按讚數最高</option>
+            <option value="replies">留言數最多</option>
+          </select>
+          <div id="viewer-count" class="count-badge">顯示 0 篇</div>
+        </div>
+        <div id="posts-list"></div>
+        <div id="pagination" class="pagination hidden">
+          <button id="btn-prev-page" type="button" class="btn btn-sm">上一頁</button>
+          <span id="page-info" style="font-size: 13px; color: var(--muted);">第 1 / 1 頁</span>
+          <button id="btn-next-page" type="button" class="btn btn-sm">下一頁</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="modal-since-warn" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-since-title">
+    <div class="modal-dialog">
+      <h3 id="modal-since-title" class="modal-title">尚未設定起始日期</h3>
+      <p class="modal-body">未設定起始日期，可能會擷取大量貼文並需要較長時間。確定要直接開始嗎？</p>
+      <div class="modal-actions">
+        <button id="btn-since-reset" type="button" class="btn">重設區間</button>
+        <button id="btn-since-confirm" type="button" class="btn btn-primary">確定開始</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-threshold" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-threshold-title">
+    <div class="modal-dialog">
+      <h3 id="modal-threshold-title" class="modal-title">已達貼文擷取提醒門檻</h3>
+      <p id="modal-threshold-msg" class="modal-body">已擷取大量貼文，請選擇後續動作。</p>
+      <div class="modal-actions">
+        <button id="btn-confirm-reset" type="button" class="btn">重設區間</button>
+        <button id="btn-confirm-stop" type="button" class="btn btn-danger">停止並儲存目前結果</button>
+        <button id="btn-confirm-continue" type="button" class="btn btn-primary">繼續抓取</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+      const PAGE_SIZE = 30;
+      const POLL_MS = 1000;
+      const LABELS = { all: "全部", threads: "串文", replies: "回覆", media: "影音內容", reposts: "轉發" };
+      const STAGE_LABELS = {
+        idle: "待機中", launching_browser: "啟動本機瀏覽器", waiting_login: "等待手動登入 Threads",
+        scraping_tab: "擷取分頁貼文中", expanding_threads: "展開長串文續篇中",
+        waiting_confirm: "等待使用者確認", exporting: "寫入匯出檔案中", done: "完成"
+      };
+      const STATUS_LABELS = {
+        idle: "待機中", running: "執行中", waiting_confirm: "等待確認", cancelling: "正在停止並儲存...",
+        completed: "已完成", cancelled: "已取消", failed: "失敗"
+      };
+
+      const state = {
+        pollTimer: null, isBusy: false, activeUsername: null,
+        payload: null, activeTab: "all", page: 1, filteredPosts: [],
+        pendingScrapeBody: null, waitingConfirmOpen: false, focusSinceAfterStop: false
+      };
+      const $ = (id) => document.getElementById(id);
+
+      function exportUrl(username, format) {
+        return `/api/accounts/${encodeURIComponent(username)}/export?format=${format}`;
+      }
+
+      function createExportBtn(label, username, format) {
+        const a = document.createElement("a");
+        a.className = "btn btn-sm";
+        a.href = exportUrl(username, format);
+        a.textContent = label;
+        return a;
+      }
+
+      // 僅允許 http:// 與 https:// 協議，阻斷 javascript:/data: 等 XSS 向量
+      function safeHttpUrl(raw) {
+        if (typeof raw !== "string" || !raw.trim()) return null;
+        try {
+          const parsed = new URL(raw.trim());
+          return (parsed.protocol === "http:" || parsed.protocol === "https:") ? parsed.href : null;
+        } catch (_) {
+          return null;
+        }
+      }
+
+      function createLink(text, rawUrl, className) {
+        const safe = safeHttpUrl(rawUrl);
+        if (!safe) return null;
+        const a = document.createElement("a");
+        a.href = safe;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        if (className) a.className = className;
+        a.textContent = text;
+        return a;
+      }
+
+      function formatIsoTime(iso) {
+        if (!iso) return "未知時間";
+        return String(iso).replace("T", " ").replace("+08:00", "").slice(0, 19);
+      }
+
+      function formatUnixTs(ts) {
+        if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return "-";
+        const d = new Date(ts * 1000);
+        const pad = (n) => String(n).padStart(2, "0");
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      }
+
+      function showAlert(type, message) {
+        $("alert-box").className = `alert ${type}`;
+        $("alert-msg").textContent = message;
+      }
+
+      function hideAlert() {
+        $("alert-box").className = "alert hidden";
+      }
+
+      function formatApiError(status, payload) {
+        const code = payload && payload.code ? payload.code : "";
+        const detail = payload && payload.detail ? payload.detail : "";
+        if (code === "PROFILE_LOCKED") {
+          return detail || "Chrome/Edge 正在使用 .browser_profile（ProcessSingleton 鎖定），請先關閉既有的瀏覽器視窗後再試。";
+        }
+        if (code === "TASK_BUSY") return detail || "目前已有任務執行中，請稍候或先點擊停止按鈕。";
+        if (code === "BROWSER_NOT_FOUND" || status === 503) return detail || "本機找不到 Google Chrome 或 Microsoft Edge，請確認已安裝瀏覽器。";
+        if (status === 403) return detail || "本機安全檢查未通過（403），請從本機瀏覽器重新整理頁面後再試。";
+        if (status === 404) return detail || "找不到指定的帳號快取資料（404）。";
+        if (status === 413) return detail || "請求資料過大（413）。";
+        if (status === 400) return detail || "輸入參數驗證失敗（400），請檢查帳號名稱與日期設定。";
+        return detail || `請求失敗（HTTP ${status}）`;
+      }
+
+      async function apiRequest(url, options = {}) {
+        const method = (options.method || "GET").toUpperCase();
+        const headers = Object.assign({}, options.headers || {});
+        if (["POST", "DELETE", "PUT", "PATCH"].includes(method)) {
+          headers["X-Requested-With"] = "XMLHttpRequest";
+        }
+        if (options.body && !headers["Content-Type"]) {
+          headers["Content-Type"] = "application/json";
+        }
+        const resp = await fetch(url, Object.assign({}, options, { method, headers }));
+        let data = null;
+        if ((resp.headers.get("content-type") || "").includes("application/json")) {
+          try { data = await resp.json(); } catch (_) { data = null; }
+        }
+        if (!resp.ok) {
+          const err = new Error(formatApiError(resp.status, data));
+          err.status = resp.status;
+          err.code = data && data.code ? data.code : "";
+          throw err;
+        }
+        return data;
+      }
+
+      function setPill(pillId, textId, variant, text) {
+        $(pillId).className = `pill ${variant}`;
+        $(textId).textContent = text;
+      }
+
+      function updateBusyControls(isBusy) {
+        state.isBusy = isBusy;
+        $("btn-login").disabled = isBusy;
+        $("btn-start").disabled = isBusy;
+        setPill("pill-busy", "txt-busy", isBusy ? "warn" : "ok", isBusy ? "任務執行中" : "系統待機中");
+      }
+
+      async function refreshHealth() {
+        try {
+          const h = await apiRequest("/api/health");
+          const browsers = h.browsers || {};
+          const hasChrome = Boolean(browsers.chrome);
+          const hasEdge = Boolean(browsers.msedge);
+          const browserReady = h.browser_ready !== undefined ? Boolean(h.browser_ready) : (hasChrome || hasEdge);
+          if (browserReady) {
+            const list = [hasChrome ? "Chrome" : "", hasEdge ? "Edge" : ""].filter(Boolean).join(" / ");
+            setPill("pill-browser", "txt-browser", "ok", list ? `${list} 就緒` : "瀏覽器就緒");
+          } else {
+            setPill("pill-browser", "txt-browser", "err", "未偵測到 Chrome / Edge");
+          }
+          setPill(
+            "pill-login", "txt-login",
+            h.has_login_profile ? "ok" : "warn",
+            h.has_login_profile ? "已偵測登入態 (.browser_profile)" : "尚未登入（請先登入 Threads）"
+          );
+          updateBusyControls(Boolean(h.is_busy));
+        } catch (err) {
+          setPill("pill-browser", "txt-browser", "err", "後端連線異常");
+          showAlert("error", err.message);
+        }
+      }
+
+      async function refreshAccounts() {
+        const listEl = $("accounts-list");
+        try {
+          const accounts = await apiRequest("/api/accounts");
+          $("accounts-count").textContent = String(accounts.length);
+          if (!accounts.length) {
+            const empty = document.createElement("div");
+            empty.className = "empty-state";
+            empty.textContent = "目前尚無已存帳號快取。";
+            listEl.replaceChildren(empty);
+            return;
+          }
+          const frag = document.createDocumentFragment();
+          for (const acc of accounts) {
+            const row = document.createElement("div");
+            row.className = "account-item" + (state.activeUsername === acc.username ? " active" : "");
+
+            const meta = document.createElement("div");
+            meta.className = "account-meta";
+            const nameEl = document.createElement("strong");
+            nameEl.textContent = `@${acc.username}`;
+            const subEl = document.createElement("span");
+            subEl.textContent = `${acc.total_posts ?? 0} 篇 · 更新於 ${formatIsoTime(acc.scraped_at)}`;
+            meta.append(nameEl, subEl);
+
+            const actions = document.createElement("div");
+            actions.className = "account-actions";
+            const viewBtn = document.createElement("button");
+            viewBtn.type = "button";
+            viewBtn.className = "btn btn-sm btn-primary";
+            viewBtn.textContent = "載入檢視";
+            viewBtn.addEventListener("click", () => loadAccount(acc.username));
+
+            const delBtn = document.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "btn btn-sm btn-danger";
+            delBtn.textContent = "刪除";
+            delBtn.addEventListener("click", () => handleDeleteAccount(acc.username));
+
+            actions.append(
+              createExportBtn("MD", acc.username, "md"),
+              createExportBtn("Excel", acc.username, "xlsx"),
+              createExportBtn("CSV", acc.username, "csv"),
+              viewBtn,
+              delBtn
+            );
+            row.append(meta, actions);
+            frag.appendChild(row);
+          }
+          listEl.replaceChildren(frag);
+        } catch (err) {
+          const errBox = document.createElement("div");
+          errBox.className = "empty-state";
+          errBox.textContent = `載入快取清單失敗：${err.message}`;
+          listEl.replaceChildren(errBox);
+        }
+      }
+
+      async function handleDeleteAccount(username) {
+        if (!window.confirm(`確定要刪除 @${username} 的本機快取資料嗎？此操作無法復原。`)) return;
+        hideAlert();
+        try {
+          await apiRequest(`/api/accounts/${encodeURIComponent(username)}`, { method: "DELETE" });
+          showAlert("success", `已刪除 @${username} 的快取資料。`);
+          if (state.activeUsername === username) {
+            state.activeUsername = null;
+            state.payload = null;
+            $("viewer-title").textContent = "貼文瀏覽與匯出";
+            $("viewer-meta").replaceChildren();
+            $("viewer-content").classList.add("hidden");
+            $("viewer-empty").classList.remove("hidden");
+          }
+          await refreshAccounts();
+        } catch (err) {
+          showAlert("error", err.message);
+        }
+      }
+
+      function renderTaskStatus(st) {
+        if (!st || (st.status === "idle" && (!st.logs || st.logs.length === 0))) return;
+        $("progress-panel").classList.remove("hidden");
+
+        const typeLabel = st.task_type === "login" ? "Threads 手動登入" : st.task_type === "scrape" ? "貼文抓取任務" : "系統任務";
+        $("prog-title").textContent = `${typeLabel}（${STATUS_LABELS[st.status] || st.status}）`;
+
+        const pct = Math.max(0, Math.min(100, Number(st.progress_pct || 0)));
+        const bar = $("prog-bar");
+        bar.style.width = `${pct}%`;
+        bar.className = "progress-bar-fill" + (st.status === "completed" ? " done" : st.status === "failed" ? " failed" : "");
+
+        $("prog-pct").textContent = `${pct}%`;
+        $("prog-stage").textContent = STAGE_LABELS[st.stage] || st.stage || "-";
+        $("prog-tab").textContent = LABELS[st.current_tab] || st.current_tab || "-";
+        $("prog-count").textContent = `${st.loaded_count ?? 0} 篇`;
+        $("prog-oldest").textContent = formatUnixTs(st.oldest_ts);
+
+        const cancelBtn = $("btn-cancel");
+        const isActive = st.status === "running" || st.status === "cancelling" || st.status === "waiting_confirm";
+        cancelBtn.classList.toggle("hidden", !isActive);
+        cancelBtn.disabled = st.status === "cancelling";
+        cancelBtn.textContent = st.task_type === "login" ? "取消登入" : (st.status === "cancelling" ? "正在停止..." : "停止並儲存");
+
+        const progExport = $("prog-export");
+        const canDownload = (st.status === "completed" || st.status === "cancelled") && st.task_type === "scrape" && Boolean(st.result_username);
+        progExport.classList.toggle("hidden", !canDownload);
+        if (canDownload) {
+          $("prog-exp-md").href = exportUrl(st.result_username, "md");
+          $("prog-exp-xlsx").href = exportUrl(st.result_username, "xlsx");
+          $("prog-exp-csv").href = exportUrl(st.result_username, "csv");
+          $("prog-exp-json").href = exportUrl(st.result_username, "json");
+        }
+
+        const logBox = $("log-box");
+        const frag = document.createDocumentFragment();
+        for (const item of (Array.isArray(st.logs) ? st.logs : [])) {
+          const line = document.createElement("div");
+          const lvl = item.level === "warn" || item.level === "error" ? item.level : "info";
+          line.className = `log-line ${lvl}`;
+          line.textContent = `[${formatIsoTime(item.ts).slice(11, 19)}] ${item.message || ""}`;
+          frag.appendChild(line);
+        }
+        logBox.replaceChildren(frag);
+        logBox.scrollTop = logBox.scrollHeight;
+      }
+
+      function stopPolling() {
+        if (state.pollTimer !== null) {
+          clearTimeout(state.pollTimer);
+          state.pollTimer = null;
+        }
+      }
+
+      function schedulePolling() {
+        stopPolling();
+        state.pollTimer = setTimeout(pollStatusOnce, POLL_MS);
+      }
+
+      function openSinceWarnModal(body) {
+        state.pendingScrapeBody = body;
+        $("modal-since-warn").classList.remove("hidden");
+      }
+
+      function closeSinceWarnModal(focusSince) {
+        $("modal-since-warn").classList.add("hidden");
+        if (focusSince) {
+          state.pendingScrapeBody = null;
+          const sinceEl = $("input-since");
+          sinceEl.scrollIntoView({ behavior: "smooth", block: "center" });
+          sinceEl.focus();
+        }
+      }
+
+      function openThresholdModal(promptText) {
+        $("modal-threshold-msg").textContent = promptText || "已達貼文擷取提醒門檻，請選擇繼續抓取、停止並儲存，或重設區間。";
+        if (!state.waitingConfirmOpen) {
+          state.waitingConfirmOpen = true;
+          setConfirmButtonsDisabled(false);
+          $("modal-threshold").classList.remove("hidden");
+        }
+      }
+
+      function closeThresholdModal() {
+        state.waitingConfirmOpen = false;
+        $("modal-threshold").classList.add("hidden");
+      }
+
+      function setConfirmButtonsDisabled(disabled) {
+        $("btn-confirm-continue").disabled = disabled;
+        $("btn-confirm-stop").disabled = disabled;
+        $("btn-confirm-reset").disabled = disabled;
+      }
+
+      async function handleConfirmAction(action) {
+        setConfirmButtonsDisabled(true);
+        try {
+          await apiRequest("/api/task/confirm", {
+            method: "POST",
+            body: JSON.stringify({ action })
+          });
+          if (action === "reset") {
+            state.focusSinceAfterStop = true;
+          }
+          closeThresholdModal();
+          await pollStatusOnce();
+        } catch (err) {
+          setConfirmButtonsDisabled(false);
+          showAlert("error", err.message);
+        }
+      }
+
+      async function pollStatusOnce() {
+        try {
+          const st = await apiRequest("/api/status");
+          renderTaskStatus(st);
+          const isWaitingConfirm = st.status === "waiting_confirm";
+          const running = st.status === "running" || st.status === "cancelling" || isWaitingConfirm;
+          updateBusyControls(running);
+
+          if (isWaitingConfirm) {
+            openThresholdModal(st.confirm_prompt);
+            schedulePolling();
+            return;
+          }
+          closeThresholdModal();
+
+          if (running) {
+            schedulePolling();
+            return;
+          }
+          stopPolling();
+          await refreshHealth();
+
+          if (st.status === "completed" || st.status === "cancelled") {
+            if (st.task_type === "login" && st.status === "completed") {
+              showAlert("success", "登入視窗已關閉並完成作業，登入態檢查已更新。");
+            } else if (st.task_type === "scrape" && st.result_username) {
+              const resetMode = state.focusSinceAfterStop;
+              state.focusSinceAfterStop = false;
+              if (resetMode) {
+                showAlert("info", `已儲存 @${st.result_username} 目前擷取結果，請調整起始日期後再重新抓取。`);
+              } else if (st.status === "completed") {
+                showAlert("success", `@${st.result_username} 抓取完成，已自動載入最新貼文資料。`);
+              } else {
+                showAlert("info", `任務已中斷並儲存 @${st.result_username} 已擷取的貼文。`);
+              }
+              await refreshAccounts();
+              await loadAccount(st.result_username);
+              if (resetMode) {
+                const sinceEl = $("input-since");
+                sinceEl.scrollIntoView({ behavior: "smooth", block: "center" });
+                sinceEl.focus();
+              }
+            } else if (st.status === "cancelled") {
+              state.focusSinceAfterStop = false;
+              showAlert("info", "任務已取消。");
+            }
+          } else if (st.status === "failed") {
+            state.focusSinceAfterStop = false;
+            showAlert("error", st.error || "任務執行失敗，請查看下方執行記錄。");
+          }
+        } catch (err) {
+          stopPolling();
+          updateBusyControls(false);
+          showAlert("error", `查詢進度失敗：${err.message}`);
+        }
+      }
+
+      async function handleOpenLogin() {
+        hideAlert();
+        updateBusyControls(true);
+        try {
+          await apiRequest("/api/auth/login", { method: "POST" });
+          showAlert("info", "已開啟獨立瀏覽器視窗，請在視窗中登入 Threads，完成後關閉視窗即可。");
+          await pollStatusOnce();
+        } catch (err) {
+          await refreshHealth();
+          showAlert("error", err.message);
+        }
+      }
+
+      async function submitScrapeRequest(body) {
+        updateBusyControls(true);
+        try {
+          await apiRequest("/api/scrape", {
+            method: "POST",
+            body: JSON.stringify(body)
+          });
+          await pollStatusOnce();
+        } catch (err) {
+          await refreshHealth();
+          showAlert("error", err.message);
+        }
+      }
+
+      async function handleStartScrape(e) {
+        e.preventDefault();
+        hideAlert();
+        const rawUsername = $("input-username").value.trim();
+        if (!rawUsername) return showAlert("error", "請輸入目標 Threads 帳號 ID。");
+
+        const checkedTabs = Array.from(document.querySelectorAll('#tabs-checkboxes input[name="tab"]:checked')).map((el) => el.value);
+        if (checkedTabs.length === 0) return showAlert("error", "請至少勾選一個擷取分類。");
+
+        const since = $("input-since").value.trim() || null;
+        const until = $("input-until").value.trim() || null;
+        if (since && until && since > until) return showAlert("error", "起始日期不可晚於結束日期。");
+
+        const maxIdle = parseInt($("input-max-idle").value, 10);
+        if (!Number.isInteger(maxIdle) || maxIdle < 1 || maxIdle > 50) {
+          return showAlert("error", "空轉停止上限（max_idle）必須介於 1 到 50 之間。");
+        }
+
+        const confirmThreshold = parseInt($("input-confirm-threshold").value, 10);
+        if (!Number.isInteger(confirmThreshold) || confirmThreshold < 0 || confirmThreshold > 50000) {
+          return showAlert("error", "暫停提醒門檻必須介於 0 到 50,000 之間。");
+        }
+
+        const body = {
+          username: rawUsername, tabs: checkedTabs, since, until,
+          expand_threads: $("input-expand").checked,
+          headless: !$("input-show-browser").checked,
+          max_idle: maxIdle,
+          confirm_threshold: confirmThreshold
+        };
+
+        if (!since) {
+          openSinceWarnModal(body);
+          return;
+        }
+        await submitScrapeRequest(body);
+      }
+
+      async function handleCancelTask() {
+        try {
+          $("btn-cancel").disabled = true;
+          await apiRequest("/api/task/cancel", { method: "POST" });
+          showAlert("info", "已送出停止訊號，正在優雅收尾並儲存已抓取資料...");
+        } catch (err) {
+          showAlert("error", err.message);
+        }
+      }
+
+      async function loadAccount(username) {
+        hideAlert();
+        try {
+          const data = await apiRequest(`/api/accounts/${encodeURIComponent(username)}`);
+          state.activeUsername = data.username || username;
+          state.payload = data;
+          state.activeTab = "all";
+          state.page = 1;
+          $("viewer-search").value = "";
+          $("viewer-sort").value = "newest";
+          renderViewer();
+          await refreshAccounts();
+        } catch (err) {
+          showAlert("error", err.message);
+        }
+      }
+
+      // 純 DOM 切分建立 <mark> 節點高亮搜尋關鍵字，杜絕 innerHTML
+      function appendHighlightedText(container, text, query) {
+        const content = text || "(無文字內容)";
+        if (!query) {
+          container.textContent = content;
+          return;
+        }
+        const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const re = new RegExp(escaped, "gi");
+        const frag = document.createDocumentFragment();
+        let lastIdx = 0;
+        let match;
+        while ((match = re.exec(content)) !== null) {
+          if (match.index > lastIdx) frag.appendChild(document.createTextNode(content.slice(lastIdx, match.index)));
+          const mark = document.createElement("mark");
+          mark.textContent = match[0];
+          frag.appendChild(mark);
+          lastIdx = match.index + match[0].length;
+          if (match[0].length === 0) re.lastIndex++;
+        }
+        if (lastIdx < content.length) frag.appendChild(document.createTextNode(content.slice(lastIdx)));
+        container.replaceChildren(frag);
+      }
+
+      function renderViewerTabs(posts) {
+        const counts = { all: posts.length };
+        for (const p of posts) {
+          const cat = p.category || "threads";
+          counts[cat] = (counts[cat] || 0) + 1;
+        }
+        const keys = ["all", "threads", "replies", "media", "reposts"].filter((k) => k === "all" || counts[k]);
+        if (!keys.includes(state.activeTab)) state.activeTab = "all";
+
+        const frag = document.createDocumentFragment();
+        for (const k of keys) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "tab-btn" + (state.activeTab === k ? " active" : "");
+          btn.textContent = `${LABELS[k] || k} (${counts[k] || 0})`;
+          btn.addEventListener("click", () => {
+            state.activeTab = k;
+            state.page = 1;
+            renderViewerTabs(posts);
+            renderPostsList();
+          });
+          frag.appendChild(btn);
+        }
+        $("viewer-tabs").replaceChildren(frag);
+      }
+
+      function renderPostsList() {
+        const payload = state.payload;
+        if (!payload) return;
+        const posts = Array.isArray(payload.posts) ? payload.posts : [];
+        const q = $("viewer-search").value.trim();
+        const ql = q.toLowerCase();
+        const sortMode = $("viewer-sort").value;
+
+        const filtered = posts.filter((p) => {
+          if (state.activeTab !== "all" && (p.category || "threads") !== state.activeTab) return false;
+          if (!ql) return true;
+          return (p.text || "").toLowerCase().includes(ql) || (p.username || "").toLowerCase().includes(ql);
+        });
+
+        filtered.sort((a, b) => {
+          if (sortMode === "oldest") return (a.timestamp || 0) - (b.timestamp || 0);
+          if (sortMode === "likes") return (b.like_count || 0) - (a.like_count || 0);
+          if (sortMode === "replies") return (b.reply_count || 0) - (a.reply_count || 0);
+          return (b.timestamp || 0) - (a.timestamp || 0);
+        });
+
+        state.filteredPosts = filtered;
+        const total = filtered.length;
+        const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+        state.page = Math.max(1, Math.min(state.page, totalPages));
+        $("viewer-count").textContent = `顯示 ${total} 篇`;
+
+        const listEl = $("posts-list");
+        if (total === 0) {
+          const empty = document.createElement("div");
+          empty.className = "empty-state";
+          empty.textContent = "查無符合條件的貼文。";
+          listEl.replaceChildren(empty);
+          $("pagination").classList.add("hidden");
+          return;
+        }
+
+        const startIdx = (state.page - 1) * PAGE_SIZE;
+        const frag = document.createDocumentFragment();
+        filtered.slice(startIdx, startIdx + PAGE_SIZE).forEach((p, idx) => {
+          const card = document.createElement("article");
+          card.className = "post-card";
+
+          const head = document.createElement("div");
+          head.className = "post-head";
+          const leftInfo = document.createElement("span");
+          const catBadge = document.createElement("span");
+          catBadge.className = "badge";
+          catBadge.textContent = p.category_label || LABELS[p.category] || "串文";
+          leftInfo.appendChild(catBadge);
+
+          if (p.thread_parts_count && p.thread_parts_count > 1) {
+            const tBadge = document.createElement("span");
+            tBadge.className = "badge badge-thread";
+            tBadge.textContent = `已合併 ${p.thread_parts_count} 段串文`;
+            leftInfo.appendChild(tBadge);
+          }
+
+          leftInfo.appendChild(document.createTextNode(
+            `#${startIdx + idx + 1} · @${p.username || payload.username || ""} · ${formatIsoTime(p.published_at)}`
+          ));
+          head.appendChild(leftInfo);
+          const postLink = createLink("查看原貼文 ↗", p.url, "");
+          if (postLink) head.appendChild(postLink);
+          card.appendChild(head);
+
+          const textEl = document.createElement("div");
+          textEl.className = "post-text";
+          appendHighlightedText(textEl, p.text, q);
+          card.appendChild(textEl);
+
+          const extraLinks = document.createElement("div");
+          extraLinks.className = "extra-links";
+          const replyLink = createLink("回覆對象原貼文 ↗", p.reply_to_url, "media-link");
+          if (replyLink) extraLinks.appendChild(replyLink);
+          const quoteLink = createLink("引用貼文 ↗", p.quoted_post_url, "media-link");
+          if (quoteLink) extraLinks.appendChild(quoteLink);
+          if (Array.isArray(p.media_urls)) {
+            p.media_urls.forEach((u, mIdx) => {
+              const mLink = createLink(`媒體連結 ${mIdx + 1} ↗`, u, "media-link");
+              if (mLink) extraLinks.appendChild(mLink);
+            });
+          }
+          if (extraLinks.childNodes.length > 0) card.appendChild(extraLinks);
+
+          const stats = document.createElement("div");
+          stats.className = "post-stats";
+          for (const txt of [`❤️ ${p.like_count ?? "-"}`, `💬 ${p.reply_count ?? "-"}`, `🔁 ${p.repost_count ?? "-"}`]) {
+            const span = document.createElement("span");
+            span.textContent = txt;
+            stats.appendChild(span);
+          }
+          card.appendChild(stats);
+          frag.appendChild(card);
+        });
+
+        listEl.replaceChildren(frag);
+        const pagEl = $("pagination");
+        if (totalPages > 1) {
+          pagEl.classList.remove("hidden");
+          $("page-info").textContent = `第 ${state.page} / ${totalPages} 頁（每頁 ${PAGE_SIZE} 篇）`;
+          $("btn-prev-page").disabled = state.page <= 1;
+          $("btn-next-page").disabled = state.page >= totalPages;
+        } else {
+          pagEl.classList.add("hidden");
+        }
+      }
+
+      function renderViewer() {
+        const p = state.payload;
+        if (!p) return;
+        $("viewer-empty").classList.add("hidden");
+        $("viewer-content").classList.remove("hidden");
+        $("viewer-title").textContent = `@${p.username} 貼文彙整`;
+
+        const metaEl = $("viewer-meta");
+        metaEl.replaceChildren(document.createTextNode(`最後擷取時間：${formatIsoTime(p.scraped_at)}　`));
+        const profLink = createLink("開啟 Threads 個人頁面 ↗", p.profile_url, "");
+        if (profLink) metaEl.appendChild(profLink);
+
+        const counts = p.category_counts || {};
+        $("kpi-total").textContent = String(p.total_posts ?? (p.posts ? p.posts.length : 0));
+        $("kpi-threads").textContent = String(counts.threads || 0);
+        $("kpi-replies").textContent = String(counts.replies || 0);
+        $("kpi-media").textContent = String(counts.media || 0);
+        $("kpi-reposts").textContent = String(counts.reposts || 0);
+
+        $("exp-json").href = exportUrl(p.username, "json");
+        $("exp-md").href = exportUrl(p.username, "md");
+        $("exp-xlsx").href = exportUrl(p.username, "xlsx");
+        $("exp-csv").href = exportUrl(p.username, "csv");
+        $("exp-html").href = exportUrl(p.username, "html");
+
+        renderViewerTabs(Array.isArray(p.posts) ? p.posts : []);
+        renderPostsList();
+      }
+
+      function bindEvents() {
+        $("alert-close").addEventListener("click", hideAlert);
+        $("btn-login").addEventListener("click", handleOpenLogin);
+        $("scrape-form").addEventListener("submit", handleStartScrape);
+        $("btn-cancel").addEventListener("click", handleCancelTask);
+        $("btn-refresh-accounts").addEventListener("click", refreshAccounts);
+        $("btn-since-reset").addEventListener("click", () => closeSinceWarnModal(true));
+        $("btn-since-confirm").addEventListener("click", async () => {
+          const body = state.pendingScrapeBody;
+          closeSinceWarnModal(false);
+          if (body) {
+            state.pendingScrapeBody = null;
+            await submitScrapeRequest(body);
+          }
+        });
+        $("btn-confirm-continue").addEventListener("click", () => handleConfirmAction("continue"));
+        $("btn-confirm-stop").addEventListener("click", () => handleConfirmAction("stop"));
+        $("btn-confirm-reset").addEventListener("click", () => handleConfirmAction("reset"));
+        $("viewer-search").addEventListener("input", () => { state.page = 1; renderPostsList(); });
+        $("viewer-sort").addEventListener("change", () => { state.page = 1; renderPostsList(); });
+        $("btn-prev-page").addEventListener("click", () => {
+          if (state.page > 1) {
+            state.page -= 1;
+            renderPostsList();
+            $("viewer-tabs").scrollIntoView({ behavior: "smooth", block: "start" });
+          }
+        });
+        $("btn-next-page").addEventListener("click", () => {
+          const totalPages = Math.max(1, Math.ceil(state.filteredPosts.length / PAGE_SIZE));
+          if (state.page < totalPages) {
+            state.page += 1;
+            renderPostsList();
+            $("viewer-tabs").scrollIntoView({ behavior: "smooth", block: "start" });
+          }
+        });
+      }
+
+      async function init() {
+        bindEvents();
+        await Promise.all([refreshHealth(), refreshAccounts()]);
+        try {
+          const st = await apiRequest("/api/status");
+          renderTaskStatus(st);
+          if (st.status === "running" || st.status === "cancelling" || st.status === "waiting_confirm") {
+            updateBusyControls(true);
+            if (st.status === "waiting_confirm") openThresholdModal(st.confirm_prompt);
+            schedulePolling();
+          }
+        } catch (_) {
+          // 初始狀態查詢失敗時維持待機畫面
+        }
+      }
+
+      document.addEventListener("DOMContentLoaded", init);
+    })();
+  </script>
+</body>
+</html>
