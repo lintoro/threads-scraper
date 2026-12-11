@@ -622,3 +622,96 @@ class TestSpecialSymbolUsernamesInApi:
         del_resp = api_client.delete(f"/api/accounts/{username}", headers=_XHR_HEADERS)
         assert del_resp.status_code == 200
         assert del_resp.json() == {"deleted": True, "username": username}
+
+
+class TestModesAndForceSkipExpandApi:
+    """測試 mode 參數驗證與二次取消略過串文展開機制。"""
+
+    def test_scrape_mode_validation_and_forwarding(
+        self,
+        api_client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """mode 僅接受 overwrite/incremental/backfill，無效值回 400。"""
+        bad = api_client.post(
+            "/api/scrape",
+            json={"username": "demo_user", "mode": "invalid_mode"},
+            headers=_XHR_HEADERS,
+        )
+        assert bad.status_code == 400
+        assert bad.json()["code"] == "VALIDATION_ERROR"
+
+        captured: dict[str, Any] = {}
+        monkeypatch.setattr(
+            config, "detect_browsers", lambda: {"chrome": True, "msedge": False}
+        )
+
+        async def fake_scrape(**kwargs: Any) -> dict[str, Any]:
+            captured.update(kwargs)
+            return {
+                "username": kwargs["username"],
+                "total_posts": 0,
+                "paths": {},
+                "cancelled": False,
+            }
+
+        monkeypatch.setattr(scraper, "scrape_account_async", fake_scrape)
+        ok = api_client.post(
+            "/api/scrape",
+            json={"username": "demo_user", "mode": "incremental"},
+            headers=_XHR_HEADERS,
+        )
+        assert ok.status_code == 202
+        _wait_until_not_busy(api_client)
+        assert captured["mode"] == "incremental"
+
+    def test_second_cancel_during_expanding_sets_force_skip_event(
+        self,
+        api_client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """展開長串文期間再次呼叫 /api/task/cancel 應設定 _force_skip_expand_event。"""
+        monkeypatch.setattr(
+            config, "detect_browsers", lambda: {"chrome": True, "msedge": False}
+        )
+        expanding_started = asyncio.Event()
+        skip_seen = False
+
+        async def fake_scrape(
+            *,
+            on_progress: Any,
+            force_skip_expand_event: asyncio.Event,
+            **_kwargs: Any,
+        ) -> dict[str, Any]:
+            nonlocal skip_seen
+            on_progress("expanding_threads", "展開測試串文中...")
+            expanding_started.set()
+            while not force_skip_expand_event.is_set():
+                await asyncio.sleep(0.01)
+            skip_seen = True
+            return {"username": "demo_user", "total_posts": 1, "paths": {}, "cancelled": True}
+
+        monkeypatch.setattr(scraper, "scrape_account_async", fake_scrape)
+        start = api_client.post(
+            "/api/scrape",
+            json={"username": "demo_user", "expand_threads": True},
+            headers=_XHR_HEADERS,
+        )
+        assert start.status_code == 202
+
+        for _ in range(50):
+            if backend_app._task_state.stage == "expanding_threads":
+                break
+            time.sleep(0.01)
+
+        # 第一次停止：只設定 _cancel_event
+        c1 = api_client.post("/api/task/cancel", headers=_XHR_HEADERS)
+        assert c1.status_code == 200
+        assert backend_app._cancel_event.is_set() is True
+        assert backend_app._force_skip_expand_event.is_set() is False
+
+        # 第二次停止：設定 _force_skip_expand_event 解除阻塞
+        c2 = api_client.post("/api/task/cancel", headers=_XHR_HEADERS)
+        assert c2.status_code == 200
+        _wait_until_not_busy(api_client)
+        assert skip_seen is True

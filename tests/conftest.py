@@ -49,6 +49,7 @@ def _reset_backend_state() -> None:
     """清理 backend.app 全域任務狀態與鎖。"""
     backend_app._task_state = backend_app.TaskState()
     backend_app._cancel_event = asyncio.Event()
+    backend_app._force_skip_expand_event = asyncio.Event()
     backend_app._confirm_event = asyncio.Event()
     backend_app._confirm_decision = None
     backend_app._active_bg_task = None

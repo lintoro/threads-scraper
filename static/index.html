@@ -168,6 +168,14 @@
               </div>
             </div>
           </div>
+          <div class="field">
+            <label class="lbl" for="input-mode">抓取模式</label>
+            <select id="input-mode" aria-label="抓取模式" style="width: 100%; border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; font-size: 14px; background: #fff;">
+              <option value="overwrite">重新完整抓取（覆蓋舊檔）</option>
+              <option value="incremental">增量更新（只抓最新貼文並合併舊檔）</option>
+              <option value="backfill">接續補抓舊文（跳過已展開串文並合併舊檔）</option>
+            </select>
+          </div>
           <button id="btn-start" type="submit" class="btn btn-primary" style="width: 100%; margin-top: 6px;">開始抓取</button>
         </form>
       </section>
@@ -398,6 +406,7 @@
         state.isBusy = isBusy;
         $("btn-login").disabled = isBusy;
         $("btn-start").disabled = isBusy;
+        document.querySelectorAll(".btn-quick-scrape").forEach((el) => { el.disabled = isBusy; });
         setPill("pill-busy", "txt-busy", isBusy ? "warn" : "ok", isBusy ? "任務執行中" : "系統待機中");
       }
 
@@ -448,11 +457,26 @@
             const nameEl = document.createElement("strong");
             nameEl.textContent = `@${acc.username}`;
             const subEl = document.createElement("span");
-            subEl.textContent = `${acc.total_posts ?? 0} 篇 · 更新於 ${formatIsoTime(acc.scraped_at)}`;
+            const rangeText = (acc.oldest_date && acc.latest_date) ? ` · 區間 ${acc.oldest_date} ~ ${acc.latest_date}` : "";
+            subEl.textContent = `${acc.total_posts ?? 0} 篇${rangeText} · 更新於 ${formatIsoTime(acc.scraped_at)}`;
             meta.append(nameEl, subEl);
 
             const actions = document.createElement("div");
             actions.className = "account-actions";
+            const updBtn = document.createElement("button");
+            updBtn.type = "button";
+            updBtn.className = "btn btn-sm btn-quick-scrape";
+            updBtn.textContent = "更新最新";
+            updBtn.disabled = state.isBusy;
+            updBtn.addEventListener("click", () => launchQuickAccountScrape(acc, "incremental"));
+
+            const bfBtn = document.createElement("button");
+            bfBtn.type = "button";
+            bfBtn.className = "btn btn-sm btn-quick-scrape";
+            bfBtn.textContent = "接續舊文";
+            bfBtn.disabled = state.isBusy;
+            bfBtn.addEventListener("click", () => launchQuickAccountScrape(acc, "backfill"));
+
             const viewBtn = document.createElement("button");
             viewBtn.type = "button";
             viewBtn.className = "btn btn-sm btn-primary";
@@ -466,6 +490,8 @@
             delBtn.addEventListener("click", () => handleDeleteAccount(acc.username));
 
             actions.append(
+              updBtn,
+              bfBtn,
               createExportBtn("MD", acc.username, "md"),
               createExportBtn("Excel", acc.username, "xlsx"),
               createExportBtn("CSV", acc.username, "csv"),
@@ -524,9 +550,12 @@
 
         const cancelBtn = $("btn-cancel");
         const isActive = st.status === "running" || st.status === "cancelling" || st.status === "waiting_confirm";
+        const canSkipExpand = st.status === "cancelling" && st.stage === "expanding_threads";
         cancelBtn.classList.toggle("hidden", !isActive);
-        cancelBtn.disabled = st.status === "cancelling";
-        cancelBtn.textContent = st.task_type === "login" ? "取消登入" : (st.status === "cancelling" ? "正在停止..." : "停止並儲存");
+        cancelBtn.disabled = st.status === "cancelling" && !canSkipExpand;
+        cancelBtn.textContent = st.task_type === "login"
+          ? "取消登入"
+          : (canSkipExpand ? "略過展開並立即存檔" : (st.status === "cancelling" ? "正在停止..." : "停止並儲存"));
 
         const progExport = $("prog-export");
         const canDownload = (st.status === "completed" || st.status === "cancelled") && st.task_type === "scrape" && Boolean(st.result_username);
@@ -749,14 +778,41 @@
           expand_threads: $("input-expand").checked,
           headless: !$("input-show-browser").checked,
           max_idle: maxIdle,
-          confirm_threshold: confirmThreshold
+          confirm_threshold: confirmThreshold,
+          mode: $("input-mode").value
         };
 
-        if (!since) {
+        if (!since && body.mode === "overwrite") {
           openSinceWarnModal(body);
           return;
         }
         await submitScrapeRequest(body);
+      }
+
+      async function launchQuickAccountScrape(acc, mode) {
+        if (state.isBusy) return;
+        hideAlert();
+        $("input-username").value = acc.username;
+        $("input-mode").value = mode;
+        $("input-since").value = "";
+        $("input-until").value = "";
+        const savedCats = Array.isArray(acc.categories) && acc.categories.length ? acc.categories : ["threads"];
+        document.querySelectorAll('#tabs-checkboxes input[name="tab"]').forEach((el) => {
+          el.checked = savedCats.includes(el.value);
+        });
+        const maxIdle = Math.min(50, Math.max(1, parseInt($("input-max-idle").value, 10) || 6));
+        const confirmThreshold = Math.min(50000, Math.max(0, parseInt($("input-confirm-threshold").value, 10) || 500));
+        await submitScrapeRequest({
+          username: acc.username,
+          tabs: savedCats,
+          since: null,
+          until: null,
+          expand_threads: $("input-expand").checked,
+          headless: !$("input-show-browser").checked,
+          max_idle: maxIdle,
+          confirm_threshold: confirmThreshold,
+          mode
+        });
       }
 
       async function handleCancelTask() {

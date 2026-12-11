@@ -757,12 +757,34 @@ def list_cached_accounts() -> list[dict[str, Any]]:
         except (OSError, json.JSONDecodeError):
             continue
         posts = data.get("posts") or []
+        ts_list = [
+            int(p["timestamp"])
+            for p in posts
+            if isinstance(p.get("timestamp"), (int, float))
+        ]
+        latest_date = (
+            datetime.fromtimestamp(max(ts_list), tz=TAIPEI_TZ).strftime("%Y-%m-%d")
+            if ts_list
+            else ""
+        )
+        oldest_date = (
+            datetime.fromtimestamp(min(ts_list), tz=TAIPEI_TZ).strftime("%Y-%m-%d")
+            if ts_list
+            else ""
+        )
+        cat_counts = data.get("category_counts") or {}
+        categories = [
+            c for c in ("threads", "replies", "media", "reposts") if cat_counts.get(c, 0) > 0
+        ] or ["threads"]
         accounts.append(
             {
                 "username": str(data.get("username") or account_dir.name).lower(),
                 "scraped_at": data.get("scraped_at") or "",
                 "total_posts": data.get("total_posts", len(posts)),
-                "category_counts": data.get("category_counts") or {},
+                "category_counts": cat_counts,
+                "latest_date": latest_date,
+                "oldest_date": oldest_date,
+                "categories": categories,
             }
         )
 

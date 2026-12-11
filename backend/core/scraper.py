@@ -9,7 +9,7 @@ import random
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from playwright.async_api import (
     BrowserContext,
@@ -24,7 +24,11 @@ from playwright.async_api import (
 
 from backend.core import config
 from backend.core.config import TAIPEI_TZ, validate_username
-from backend.core.exporter import CATEGORY_LABELS, save_all_formats
+from backend.core.exporter import (
+    CATEGORY_LABELS,
+    load_account_payload,
+    save_all_formats,
+)
 
 TAB_ROUTES: dict[str, dict[str, Any]] = {
     "threads": {"suffix": "", "filter_author": True},
@@ -141,6 +145,7 @@ def extract_posts_from_json(
     filter_author: bool,
     collected: dict[str, dict[str, Any]],
     thread_roots: dict[str, str] | None = None,
+    thread_child_ids: set[str] | None = None,
 ) -> int:
     """遞迴掃描 Threads SSR 或 GraphQL JSON 結構，擷取貼文並偵測串文與回覆關係。"""
     added = 0
@@ -158,7 +163,7 @@ def extract_posts_from_json(
                 p1_id = str(first_post.get("pk") or first_post.get("id") or "")
                 p1_code = first_post.get("code")
 
-                # 偵測作者自回長串文
+                # 偵測作者自回長串文，並記錄同串自回續篇 ID 供門檻精準計數
                 if (
                     thread_roots is not None
                     and u1 == target_username.lower()
@@ -169,6 +174,13 @@ def extract_posts_from_json(
                     thread_roots[f"{category}:{p1_id}"] = (
                         f"https://www.threads.com/@{target_username}/post/{p1_code}"
                     )
+                    if thread_child_ids is not None:
+                        for ti in thread_items[1:]:
+                            tp = (ti or {}).get("post") or {}
+                            tu = ((tp.get("user") or {}).get("username") or "").lower()
+                            tp_id = str(tp.get("pk") or tp.get("id") or "")
+                            if tu == target_username.lower() and tp_id and tp_id != p1_id:
+                                thread_child_ids.add(tp_id)
 
                 # 記錄回覆對象連結 (供 /replies 分頁使用)
                 if category == "replies" and p1_code and u1:
@@ -270,6 +282,59 @@ def deduplicate_cross_categories(
     return {k: v for k, v in by_post_id.values()}
 
 
+def _count_effective_posts(
+    collected: dict[str, dict[str, Any]],
+    thread_roots: dict[str, str],
+    thread_child_ids: set[str],
+    exclude_ids: set[str] | None = None,
+) -> int:
+    """計算扣除跨分類重複、同串自回續篇及既有快取 ID 後之有效獨立貼文數。"""
+    unique_ids = {str(p["id"]) for p in collected.values() if p.get("id")}
+    root_ids = {k.split(":", 1)[-1] for k in thread_roots}
+    non_root_children = thread_child_ids - root_ids
+    effective = unique_ids - non_root_children
+    if exclude_ids:
+        effective = effective - exclude_ids
+    return len(effective)
+
+
+def merge_posts_with_cache(
+    existing_posts: list[dict[str, Any]],
+    new_posts: dict[str, dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """合併舊快取貼文與新擷取貼文，保留已展開長串文並更新互動數據後跨分類去重。"""
+    merged: dict[str, dict[str, Any]] = {}
+    old_by_id: dict[str, dict[str, Any]] = {}
+    for item in existing_posts:
+        pid = str(item.get("id") or "")
+        if not pid:
+            continue
+        cat = str(item.get("category") or "threads")
+        copy_item = dict(item)
+        merged[f"{cat}:{pid}"] = copy_item
+        old_by_id[pid] = copy_item
+
+    for key, new_item in new_posts.items():
+        pid = str(new_item.get("id") or "")
+        old_item = old_by_id.get(pid) if pid else None
+        if (
+            old_item is not None
+            and (old_item.get("thread_parts_count") or 1) > 1
+            and (new_item.get("thread_parts_count") or 1) <= 1
+        ):
+            preserved = dict(new_item)
+            preserved["text"] = old_item.get("text") or new_item.get("text") or ""
+            preserved["thread_parts_count"] = old_item["thread_parts_count"]
+            preserved["media_urls"] = list(
+                dict.fromkeys([*(old_item.get("media_urls") or []), *(new_item.get("media_urls") or [])])
+            )
+            merged[key] = preserved
+        else:
+            merged[key] = dict(new_item)
+
+    return deduplicate_cross_categories(merged)
+
+
 def _emit(
     on_progress: ProgressCallback | None,
     stage: str,
@@ -329,6 +394,7 @@ def _attach_json_response_listener(
     collected: dict[str, dict[str, Any]],
     thread_roots: dict[str, str] | None,
     pending_tasks: set[asyncio.Task[Any]],
+    thread_child_ids: set[str] | None = None,
 ) -> Callable[[Response], None]:
     """掛載非同步回應攔截器並追蹤背景解析任務。"""
 
@@ -352,6 +418,7 @@ def _attach_json_response_listener(
                         filter_author,
                         collected,
                         thread_roots,
+                        thread_child_ids,
                     )
 
     def _on_response(response: Response) -> None:
@@ -376,6 +443,7 @@ async def _parse_initial_ssr_scripts(
     filter_author: bool,
     collected: dict[str, dict[str, Any]],
     thread_roots: dict[str, str] | None = None,
+    thread_child_ids: set[str] | None = None,
 ) -> int:
     """解析頁面初始 HTML 中內嵌的 JSON 資料 (<script type="application/json">)。"""
     added = 0
@@ -392,6 +460,7 @@ async def _parse_initial_ssr_scripts(
                 filter_author,
                 collected,
                 thread_roots,
+                thread_child_ids,
             )
         except json.JSONDecodeError:
             continue
@@ -489,6 +558,11 @@ async def _scrape_single_tab(
     confirm_threshold: int = 500,
     next_confirm_at: int | None = None,
     on_confirm: ConfirmCallback | None = None,
+    thread_child_ids: set[str] | None = None,
+    deduct_thread_children: bool = False,
+    mode: str = "overwrite",
+    known_all_ids: set[str] | None = None,
+    existing_latest_ts: int | None = None,
 ) -> tuple[int | None, bool]:
     """擷取單一分頁（串文 / 回覆 / 影音內容 / 轉發），回傳 (下次確認門檻, 是否由使用者選擇停止)。"""
     cfg = TAB_ROUTES[category]
@@ -497,6 +571,9 @@ async def _scrape_single_tab(
     label = CATEGORY_LABELS[category]
     pending_tasks: set[asyncio.Task[Any]] = set()
     user_stopped = False
+    child_ids_ref = thread_child_ids if thread_child_ids is not None else set()
+    count_child_ids = child_ids_ref if deduct_thread_children else set()
+    exclude_ids = known_all_ids if mode == "backfill" else None
 
     listener = _attach_json_response_listener(
         page,
@@ -507,6 +584,7 @@ async def _scrape_single_tab(
         collected=collected,
         thread_roots=thread_roots,
         pending_tasks=pending_tasks,
+        thread_child_ids=child_ids_ref,
     )
     try:
         _emit(
@@ -529,6 +607,7 @@ async def _scrape_single_tab(
             filter_author,
             collected,
             thread_roots,
+            child_ids_ref,
         )
         tab_count = sum(1 for p in collected.values() if p.get("category") == category)
         _emit(
@@ -575,6 +654,33 @@ async def _scrape_single_tab(
                     oldest_ts=oldest_tab_ts,
                     progress_pct=step_pct,
                 )
+                if mode == "incremental" and known_all_ids and after_count >= 6:
+                    sorted_posts = sorted(
+                        [
+                            p
+                            for p in collected.values()
+                            if p.get("category") == category and p.get("timestamp")
+                        ],
+                        key=lambda x: x["timestamp"],
+                        reverse=True,
+                    )
+                    bottom_five = sorted_posts[-5:]
+                    if len(bottom_five) >= 5 and all(
+                        (str(p.get("id")) in known_all_ids)
+                        or (existing_latest_ts is not None and p["timestamp"] <= existing_latest_ts)
+                        for p in bottom_five
+                    ):
+                        _emit(
+                            on_progress,
+                            "scraping_tab",
+                            f"[{label}] 已銜接上次快取記錄，提早停止捲動。",
+                            current_tab=category,
+                            loaded_count=len(collected),
+                            oldest_ts=oldest_tab_ts,
+                            progress_pct=pct_end,
+                        )
+                        break
+
                 if since_ts is not None and after_count >= 10:
                     sorted_ts = sorted(
                         [
@@ -610,23 +716,27 @@ async def _scrape_single_tab(
             if (
                 next_confirm_at is not None
                 and on_confirm is not None
-                and len(collected) >= next_confirm_at
                 and not cancel_event.is_set()
+                and _count_effective_posts(collected, thread_roots, count_child_ids, exclude_ids)
+                >= next_confirm_at
             ):
                 await _drain_pending_tasks(pending_tasks, timeout=2.0)
-                if len(collected) >= next_confirm_at:
+                eff_count = _count_effective_posts(
+                    collected, thread_roots, count_child_ids, exclude_ids
+                )
+                if eff_count >= next_confirm_at:
                     _emit(
                         on_progress,
                         "waiting_confirm",
-                        f"已擷取 {len(collected)} 篇貼文，等待確認是否繼續...",
+                        f"已擷取 {eff_count} 則獨立貼文，等待確認是否繼續...",
                         current_tab=category,
-                        loaded_count=len(collected),
+                        loaded_count=eff_count,
                         oldest_ts=_oldest_timestamp(collected, category),
                         progress_pct=step_pct,
                     )
-                    should_continue = await on_confirm(len(collected))
+                    should_continue = await on_confirm(eff_count)
                     if should_continue:
-                        next_confirm_at = len(collected) + confirm_threshold
+                        next_confirm_at = eff_count + confirm_threshold
                     else:
                         user_stopped = True
                         break
@@ -813,6 +923,8 @@ async def scrape_account_async(
     headless: bool = True,
     confirm_threshold: int = 500,
     on_confirm: ConfirmCallback | None = None,
+    mode: Literal["overwrite", "incremental", "backfill"] = "overwrite",
+    force_skip_expand_event: asyncio.Event | None = None,
 ) -> dict[str, Any]:
     """非同步執行指定 Threads 帳號爬取任務並匯出多格式檔案。"""
     safe_user = validate_username(username)
@@ -822,6 +934,30 @@ async def scrape_account_async(
     target_output = output_base if output_base is not None else (
         config.DATA_DIR / safe_user / f"threads_{safe_user}.json"
     )
+
+    existing_posts: list[dict[str, Any]] = []
+    known_all_ids: set[str] = set()
+    existing_latest_ts: int | None = None
+    expanded_by_id: dict[str, dict[str, Any]] = {}
+    if mode in ("incremental", "backfill"):
+        try:
+            old_payload = load_account_payload(safe_user)
+            existing_posts = list(old_payload.get("posts") or [])
+            known_all_ids = {str(p["id"]) for p in existing_posts if p.get("id")}
+            ts_values = [
+                int(p["timestamp"])
+                for p in existing_posts
+                if isinstance(p.get("timestamp"), (int, float))
+            ]
+            if ts_values:
+                existing_latest_ts = max(ts_values)
+            expanded_by_id = {
+                str(p["id"]): p
+                for p in existing_posts
+                if p.get("id") and (p.get("thread_parts_count") or 1) > 1
+            }
+        except (FileNotFoundError, ValueError, OSError):
+            existing_posts = []
 
     _emit(
         on_progress,
@@ -836,6 +972,7 @@ async def scrape_account_async(
     browser_launched = False
     collected: dict[str, dict[str, Any]] = {}
     thread_roots: dict[str, str] = {}
+    thread_child_ids: set[str] = set()
     cancelled = False
     page_closed = False
 
@@ -902,6 +1039,11 @@ async def scrape_account_async(
                         confirm_threshold=confirm_threshold,
                         next_confirm_at=next_confirm_at,
                         on_confirm=on_confirm,
+                        thread_child_ids=thread_child_ids,
+                        deduct_thread_children=will_expand,
+                        mode=mode,
+                        known_all_ids=known_all_ids,
+                        existing_latest_ts=existing_latest_ts,
                     )
                     if user_stopped:
                         cancelled = True
@@ -934,18 +1076,43 @@ async def scrape_account_async(
                 loaded_count=len(final_posts),
             )
 
-        if will_expand and not cancelled and not page_closed and not page.is_closed():
+        if expanded_by_id:
+            skipped_expand = 0
+            for key, post in list(final_posts.items()):
+                pid = str(post.get("id") or "")
+                old_expanded = expanded_by_id.get(pid)
+                if old_expanded is not None and key in thread_roots:
+                    post["text"] = old_expanded.get("text") or post.get("text") or ""
+                    post["thread_parts_count"] = old_expanded["thread_parts_count"]
+                    post["media_urls"] = list(
+                        dict.fromkeys([*(old_expanded.get("media_urls") or []), *(post.get("media_urls") or [])])
+                    )
+                    thread_roots.pop(key, None)
+                    skipped_expand += 1
+            if skipped_expand > 0:
+                _emit(
+                    on_progress,
+                    "expanding_threads",
+                    f"已跳過 {skipped_expand} 篇曾展開過的舊長串文（直接沿用快取合併內容）。",
+                    loaded_count=len(final_posts),
+                )
+
+        skip_expand = force_skip_expand_event is not None and force_skip_expand_event.is_set()
+        if will_expand and not skip_expand and not page_closed and not page.is_closed():
+            expand_cancel = (
+                force_skip_expand_event
+                if force_skip_expand_event is not None
+                else asyncio.Event()
+            )
             try:
                 await _expand_thread_chains(
                     page=page,
                     username=safe_user,
                     collected=final_posts,
                     thread_roots=thread_roots,
-                    cancel_event=cancel_event,
+                    cancel_event=expand_cancel,
                     on_progress=on_progress,
                 )
-                if cancel_event.is_set():
-                    cancelled = True
             except PlaywrightError as exc:
                 _emit(
                     on_progress,
@@ -954,6 +1121,9 @@ async def scrape_account_async(
                     level="warn",
                     loaded_count=len(final_posts),
                 )
+
+        if mode in ("incremental", "backfill") and existing_posts:
+            final_posts = merge_posts_with_cache(existing_posts, final_posts)
 
         _emit(
             on_progress,
@@ -982,6 +1152,8 @@ async def scrape_account_async(
             final_posts = deduplicate_cross_categories(
                 filter_by_date(collected, since_ts, until_ts)
             )
+            if mode in ("incremental", "backfill") and existing_posts:
+                final_posts = merge_posts_with_cache(existing_posts, final_posts)
             paths = save_all_formats(target_output, safe_user, final_posts)
             return {
                 "username": safe_user,

@@ -131,6 +131,7 @@ class TaskState:
 scrape_lock = asyncio.Lock()
 _task_state = TaskState()
 _cancel_event = asyncio.Event()
+_force_skip_expand_event = asyncio.Event()
 _confirm_event = asyncio.Event()
 _confirm_decision: str | None = None
 _CONFIRM_TIMEOUT_SEC = 600.0
@@ -176,6 +177,7 @@ def _reset_task_state(
     """重設單一任務狀態、取消事件與確認同步原語。"""
     global _task_state, _confirm_decision
     _cancel_event.clear()
+    _force_skip_expand_event.clear()
     _confirm_event.clear()
     _confirm_decision = None
     _task_state = TaskState(
@@ -305,6 +307,7 @@ class ScrapeRequest(BaseModel):
     max_idle: int = Field(default=6, ge=1, le=50)
     headless: bool = True
     confirm_threshold: int = Field(default=500, ge=0, le=50000)
+    mode: Literal["overwrite", "incremental", "backfill"] = "overwrite"
 
     @field_validator("username")
     @classmethod
@@ -513,6 +516,8 @@ async def _run_scrape_task(task_id: str, req: ScrapeRequest) -> None:
             max_idle=req.max_idle,
             headless=req.headless,
             confirm_threshold=req.confirm_threshold,
+            mode=req.mode,
+            force_skip_expand_event=_force_skip_expand_event,
             cancel_event=_cancel_event,
             on_progress=on_progress,
             on_confirm=on_confirm,
@@ -570,6 +575,7 @@ async def lifespan(_app: FastAPI):
     finally:
         if _active_bg_task is not None and not _active_bg_task.done():
             _cancel_event.set()
+            _force_skip_expand_event.set()
             _confirm_event.set()
         await scraper.close_active_browsers(timeout=3.0)
 
@@ -855,14 +861,21 @@ async def start_scrape(payload: ScrapeRequest) -> dict[str, str]:
 
 @app.post("/api/task/cancel")
 async def cancel_current_task() -> dict[str, Any]:
-    """安全中斷進行中之登入或爬取任務（無任務執行時冪等回傳 200）。"""
+    """安全中斷進行中之登入或爬取任務（無任務執行時冪等回傳 200；二次呼叫可略過展開立即存檔）。"""
     if _is_busy():
-        _cancel_event.set()
-        if _task_state.status in ("running", "waiting_confirm"):
-            _task_state.status = "cancelling"
-            _task_state.confirm_prompt = None
-            _task_state.confirm_count = None
-            _task_state.add_log("warn", "已收到使用者停止請求，正在安全收尾並保存已擷取資料...")
+        if _cancel_event.is_set() and _task_state.stage == "expanding_threads":
+            _force_skip_expand_event.set()
+            _task_state.add_log("warn", "收到第二次停止請求，將略過剩餘串文展開並立即寫入檔案...")
+        else:
+            _cancel_event.set()
+            if _task_state.status in ("running", "waiting_confirm"):
+                _task_state.status = "cancelling"
+                _task_state.confirm_prompt = None
+                _task_state.confirm_count = None
+                _task_state.add_log(
+                    "warn",
+                    "已停止繼續捲動，將在完成已擷取貼文的整理／串文展開後存檔（展開期間再按一次可略過展開立即存檔）...",
+                )
         _confirm_event.set()
         return {
             "status": _task_state.status,
@@ -1031,6 +1044,7 @@ async def shutdown_system() -> dict[str, str]:
     """安全關閉本機服務：先中止進行中任務並清理瀏覽器，再優雅結束伺服器。"""
     if _is_busy():
         _cancel_event.set()
+        _force_skip_expand_event.set()
         _confirm_event.set()
         _task_state.add_log("warn", "收到安全關閉指令，正在中止任務並結束服務...")
     asyncio.create_task(_trigger_graceful_shutdown())

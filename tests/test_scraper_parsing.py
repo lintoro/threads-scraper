@@ -14,9 +14,11 @@ from backend.core import scraper
 from backend.core.config import TAIPEI_TZ
 from backend.core.scraper import (
     TAB_ROUTES,
+    _count_effective_posts,
     deduplicate_cross_categories,
     extract_posts_from_json,
     filter_by_date,
+    merge_posts_with_cache,
     parse_date_bound,
     scrape_account_async,
 )
@@ -480,3 +482,322 @@ class TestDeduplicateCrossCategories:
             "https://cdn.example.com/a.jpg",
         ]
         assert deduped["replies:200"]["media_urls"] == ["https://cdn.example.com/c.jpg"]
+
+
+class TestEffectiveCountAndContinuationModes:
+    """測試精準門檻計數、增量更新提早停止、接續補抓去重與停止後仍展開長串文。"""
+
+    def test_count_effective_posts_excludes_children_cross_dups_and_old_ids(self) -> None:
+        """計數應扣除跨分類重複、非起點自回續篇與指定排除之舊快取 ID。"""
+        collected: dict[str, dict[str, Any]] = {}
+        thread_roots: dict[str, str] = {}
+        thread_child_ids: set[str] = set()
+        payload = {
+            "thread_items": [
+                {
+                    "post": {
+                        "pk": "10",
+                        "code": "ROOT_10",
+                        "user": {"username": "demo_user"},
+                        "caption": {"text": "串文首篇"},
+                        "taken_at": 1773115200,
+                    }
+                },
+                {
+                    "post": {
+                        "pk": "11",
+                        "code": "CHILD_11",
+                        "user": {"username": "demo_user"},
+                        "caption": {"text": "串文續篇"},
+                        "taken_at": 1773115210,
+                    }
+                },
+            ]
+        }
+        extract_posts_from_json(
+            payload, "demo_user", "threads", True, collected, thread_roots, thread_child_ids
+        )
+        # 模擬同一首篇也出現在 media 分頁，並有一篇不在串內的獨立貼文 20
+        collected["media:10"] = {"id": "10", "category": "media"}
+        collected["threads:20"] = {"id": "20", "category": "threads"}
+
+        assert _count_effective_posts(collected, thread_roots, thread_child_ids) == 2
+        assert _count_effective_posts(
+            collected, thread_roots, thread_child_ids, exclude_ids={"20"}
+        ) == 1
+
+    def test_incremental_stops_on_cached_posts_and_merges(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """mode='incremental' 遇連續 5 篇舊快取貼文應提早停止並合併新舊資料。"""
+        from backend.core import config, exporter
+
+        old_posts = {
+            f"threads:{i}": {
+                "id": str(i),
+                "code": f"C{i}",
+                "category": "threads",
+                "category_label": "串文",
+                "url": f"https://www.threads.com/@demo_user/post/C{i}",
+                "username": "demo_user",
+                "published_at": "2026-03-10T12:00:00+08:00",
+                "timestamp": 1773115000 + i,
+                "text": f"舊長串文 {i}" if i == 5 else f"舊貼文 {i}",
+                "like_count": 10,
+                "reply_count": 1,
+                "repost_count": 0,
+                "media_urls": [],
+                "reply_to_url": None,
+                "quoted_post_url": None,
+                "is_reply": False,
+                **({"thread_parts_count": 3} if i == 5 else {}),
+            }
+            for i in range(1, 6)
+        }
+        exporter.save_all_formats(
+            config.DATA_DIR / "demo_user" / "threads_demo_user.json",
+            "demo_user",
+            old_posts,
+        )
+
+        scroll_batches = [
+            [("10", "C10", 1773115200), ("5", "C5", 1773115005), ("4", "C4", 1773115004),
+             ("3", "C3", 1773115003), ("2", "C2", 1773115002), ("1", "C1", 1773115001)],
+            [("0", "C0", 1773114000)],  # 不應再往下滑到這批
+        ]
+        batch_idx = 0
+
+        class FakeResponse:
+            def __init__(self, payload: dict[str, Any]) -> None:
+                self.url = "https://www.threads.com/graphql/query"
+                self.status = 200
+                self._payload = payload
+
+            async def text(self) -> str:
+                return json.dumps(self._payload)
+
+        class FakeLocator:
+            async def all_inner_texts(self) -> list[str]:
+                return []
+
+        class FakePage:
+            def __init__(self) -> None:
+                self._listeners: dict[str, list[Any]] = {}
+                self._closed = False
+
+            def locator(self, _selector: str) -> FakeLocator:
+                return FakeLocator()
+
+            def on(self, event: str, handler: Any) -> None:
+                self._listeners.setdefault(event, []).append(handler)
+
+            def remove_listener(self, event: str, handler: Any) -> None:
+                handlers = self._listeners.get(event, [])
+                if handler in handlers:
+                    handlers.remove(handler)
+
+            def is_closed(self) -> bool:
+                return self._closed
+
+            async def goto(self, *_args: Any, **_kwargs: Any) -> None:
+                return None
+
+            async def evaluate(self, script: str) -> None:
+                nonlocal batch_idx
+                if "scrollTo" in script and batch_idx < len(scroll_batches):
+                    batch = scroll_batches[batch_idx]
+                    batch_idx += 1
+                    payload = {
+                        "thread_items": [
+                            {
+                                "post": {
+                                    "pk": pk,
+                                    "code": code,
+                                    "user": {"username": "demo_user"},
+                                    "caption": {"text": f"抓取文字 {pk}"},
+                                    "taken_at": ts,
+                                }
+                            }
+                            for pk, code, ts in batch
+                        ]
+                    }
+                    resp = FakeResponse(payload)
+                    for handler in list(self._listeners.get("response", [])):
+                        handler(resp)
+                    await asyncio.sleep(0)
+
+        class FakeContext:
+            def __init__(self) -> None:
+                self.pages = [FakePage()]
+
+            def on(self, *_args: Any, **_kwargs: Any) -> None:
+                return None
+
+            async def close(self) -> None:
+                self.pages[0]._closed = True
+
+        class FakePlaywright:
+            def __init__(self) -> None:
+                class FakeChromium:
+                    async def launch_persistent_context(self, **_kw: Any) -> FakeContext:
+                        return FakeContext()
+
+                self.chromium = FakeChromium()
+
+            async def stop(self) -> None:
+                return None
+
+        class FakeFactory:
+            async def start(self) -> FakePlaywright:
+                return FakePlaywright()
+
+        async def fast_sleep(_sec: float, cancel_event: asyncio.Event) -> bool:
+            await asyncio.sleep(0)
+            return cancel_event.is_set()
+
+        monkeypatch.setattr(scraper, "async_playwright", lambda: FakeFactory())
+        monkeypatch.setattr(scraper, "_sleep_interruptible", fast_sleep)
+
+        res = asyncio.run(
+            scrape_account_async(
+                username="demo_user",
+                tabs=["threads"],
+                since=None,
+                until=None,
+                expand_threads=False,
+                max_idle=3,
+                cancel_event=asyncio.Event(),
+                on_progress=lambda *_a, **_kw: None,
+                mode="incremental",
+            )
+        )
+        assert batch_idx == 1  # 遇到連續 5 篇舊貼文提早停止，未滑第 2 批
+        assert res["total_posts"] == 6
+        loaded = exporter.load_account_payload("demo_user")
+        post5 = next(p for p in loaded["posts"] if p["id"] == "5")
+        assert post5["text"] == "舊長串文 5"
+        assert post5["thread_parts_count"] == 3
+
+    def test_expand_runs_even_when_stopped_and_skips_on_force_skip(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """達門檻選擇停止後仍應展開長串文；但 force_skip_expand_event 觸發時應跳過展開。"""
+        expand_calls: list[list[str]] = []
+
+        async def fake_expand(
+            *,
+            collected: dict[str, dict[str, Any]],
+            thread_roots: dict[str, str],
+            **_kw: Any,
+        ) -> None:
+            expand_calls.append(list(thread_roots.keys()))
+
+        async def fake_scrape_tab(**_kw: Any) -> tuple[int | None, bool]:
+            return None, True  # 模擬使用者在 500 則選停止
+
+        class FakePage:
+            def is_closed(self) -> bool:
+                return False
+
+        class FakeContext:
+            def __init__(self) -> None:
+                self.pages = [FakePage()]
+
+            def on(self, *_args: Any, **_kwargs: Any) -> None:
+                return None
+
+            async def close(self) -> None:
+                return None
+
+        class FakePlaywright:
+            def __init__(self) -> None:
+                class FakeChromium:
+                    async def launch_persistent_context(self, **_kw: Any) -> FakeContext:
+                        return FakeContext()
+
+                self.chromium = FakeChromium()
+
+            async def stop(self) -> None:
+                return None
+
+        class FakeFactory:
+            async def start(self) -> FakePlaywright:
+                return FakePlaywright()
+
+        monkeypatch.setattr(scraper, "async_playwright", lambda: FakeFactory())
+        monkeypatch.setattr(scraper, "_scrape_single_tab", fake_scrape_tab)
+        monkeypatch.setattr(scraper, "_expand_thread_chains", fake_expand)
+
+        # 狀況 1：使用者停止捲動但未強制略過展開 -> 仍應執行展開
+        asyncio.run(
+            scrape_account_async(
+                username="demo_user",
+                tabs=["threads"],
+                since=None,
+                until=None,
+                expand_threads=True,
+                max_idle=3,
+                cancel_event=asyncio.Event(),
+                on_progress=lambda *_a, **_kw: None,
+                output_base=tmp_path / "out1" / "threads_demo_user.json",
+                force_skip_expand_event=asyncio.Event(),
+            )
+        )
+        assert len(expand_calls) == 1
+
+        # 狀況 2：二次停止觸發 force_skip_expand_event -> 跳過展開
+        skip_ev = asyncio.Event()
+        skip_ev.set()
+        asyncio.run(
+            scrape_account_async(
+                username="demo_user",
+                tabs=["threads"],
+                since=None,
+                until=None,
+                expand_threads=True,
+                max_idle=3,
+                cancel_event=asyncio.Event(),
+                on_progress=lambda *_a, **_kw: None,
+                output_base=tmp_path / "out2" / "threads_demo_user.json",
+                force_skip_expand_event=skip_ev,
+            )
+        )
+        assert len(expand_calls) == 1
+
+    def test_merge_posts_with_cache_updates_counts_and_keeps_expanded_text(self) -> None:
+        """merge_posts_with_cache 應保留舊已展開長文並更新最新互動數。"""
+        existing = [
+            {
+                "id": "50",
+                "category": "threads",
+                "text": "第一段\n\n---\n\n第二段",
+                "thread_parts_count": 2,
+                "like_count": 5,
+                "media_urls": ["https://cdn.example.com/1.jpg"],
+            }
+        ]
+        new_posts = {
+            "threads:50": {
+                "id": "50",
+                "category": "threads",
+                "text": "第一段",
+                "like_count": 99,
+                "media_urls": [],
+            },
+            "threads:51": {
+                "id": "51",
+                "category": "threads",
+                "text": "全新貼文",
+                "like_count": 3,
+                "media_urls": [],
+            },
+        }
+        merged = merge_posts_with_cache(existing, new_posts)
+        assert set(merged.keys()) == {"threads:50", "threads:51"}
+        assert merged["threads:50"]["text"] == "第一段\n\n---\n\n第二段"
+        assert merged["threads:50"]["like_count"] == 99
+        assert merged["threads:50"]["thread_parts_count"] == 2
