@@ -40,8 +40,8 @@
     .alert.success { background: var(--ok-bg); color: var(--ok); border-color: #bbf7d0; }
     .alert.info { background: var(--accent-soft); color: var(--accent); border-color: #bfdbfe; }
     .alert-close { background: transparent; border: none; color: inherit; font-size: 16px; cursor: pointer; padding: 0 4px; line-height: 1; }
-    .grid-2 { display: grid; grid-template-columns: 1.08fr 0.92fr; gap: 16px; margin-bottom: 16px; }
-    .panel { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; box-shadow: var(--shadow); }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
+    .panel { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; box-shadow: var(--shadow); min-width: 0; }
     .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
     .panel-title { margin: 0; font-size: 16px; font-weight: 700; }
     .field { margin-bottom: 12px; }
@@ -53,12 +53,17 @@
     .check-chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border: 1px solid var(--border); border-radius: 8px; background: #f8fafc; font-size: 13px; cursor: pointer; user-select: none; }
     .check-inline { display: flex; align-items: center; gap: 8px; font-size: 13.5px; cursor: pointer; }
     .hint { font-size: 12px; color: var(--muted); margin-top: 3px; }
-    .account-list { display: flex; flex-direction: column; gap: 10px; max-height: 370px; overflow-y: auto; }
-    .account-item { border: 1px solid var(--border); border-radius: 10px; padding: 11px 13px; display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #f8fafc; }
+    .account-list { display: flex; flex-direction: column; gap: 10px; max-height: 470px; overflow-y: auto; overflow-x: hidden; padding-right: 2px; }
+    .account-item { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; background: #f8fafc; }
     .account-item.active { border-color: var(--accent); background: var(--accent-soft); }
-    .account-meta strong { font-size: 14px; display: block; }
-    .account-meta span { font-size: 12px; color: var(--muted); }
-    .account-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; flex-shrink: 0; }
+    .account-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .account-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .account-title strong { font-size: 14.5px; word-break: break-all; }
+    .account-count { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #e2e8f0; color: #334155; white-space: nowrap; }
+    .account-item.active .account-count { background: #bfdbfe; color: #1d4ed8; }
+    .account-sub { font-size: 12px; color: var(--muted); line-height: 1.4; }
+    .account-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; padding-top: 7px; border-top: 1px dashed var(--border); }
+    .account-btn-group { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
     .modal-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.55); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 1000; }
     .modal-dialog { width: 100%; max-width: 460px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; box-shadow: 0 20px 40px rgba(15, 23, 42, 0.22); }
     .modal-title { margin: 0 0 8px; font-size: 17px; font-weight: 700; }
@@ -343,6 +348,11 @@
         return String(iso).replace("T", " ").replace("+08:00", "").slice(0, 19);
       }
 
+      function formatShortTime(iso) {
+        const full = formatIsoTime(iso);
+        return full.length >= 16 ? full.slice(5, 16) : full;
+      }
+
       function formatUnixTs(ts) {
         if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return "-";
         const d = new Date(ts * 1000);
@@ -452,17 +462,46 @@
             const row = document.createElement("div");
             row.className = "account-item" + (state.activeUsername === acc.username ? " active" : "");
 
-            const meta = document.createElement("div");
-            meta.className = "account-meta";
+            const topRow = document.createElement("div");
+            topRow.className = "account-top";
+
+            const titleWrap = document.createElement("div");
+            titleWrap.className = "account-title";
             const nameEl = document.createElement("strong");
             nameEl.textContent = `@${acc.username}`;
-            const subEl = document.createElement("span");
-            const rangeText = (acc.oldest_date && acc.latest_date) ? ` · 區間 ${acc.oldest_date} ~ ${acc.latest_date}` : "";
-            subEl.textContent = `${acc.total_posts ?? 0} 篇${rangeText} · 更新於 ${formatIsoTime(acc.scraped_at)}`;
-            meta.append(nameEl, subEl);
+            const countBadge = document.createElement("span");
+            countBadge.className = "account-count";
+            countBadge.textContent = `${Number(acc.total_posts ?? 0).toLocaleString()} 篇`;
+            titleWrap.append(nameEl, countBadge);
 
-            const actions = document.createElement("div");
-            actions.className = "account-actions";
+            const primaryBtns = document.createElement("div");
+            primaryBtns.className = "account-btn-group";
+            const viewBtn = document.createElement("button");
+            viewBtn.type = "button";
+            viewBtn.className = "btn btn-sm btn-primary";
+            viewBtn.textContent = "載入檢視";
+            viewBtn.addEventListener("click", () => loadAccount(acc.username));
+
+            const delBtn = document.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "btn btn-sm btn-danger";
+            delBtn.textContent = "刪除";
+            delBtn.addEventListener("click", () => handleDeleteAccount(acc.username));
+            primaryBtns.append(viewBtn, delBtn);
+            topRow.append(titleWrap, primaryBtns);
+
+            const subEl = document.createElement("div");
+            subEl.className = "account-sub";
+            const fullUpdated = formatIsoTime(acc.scraped_at);
+            subEl.title = `最後更新：${fullUpdated}`;
+            const rangePart = (acc.oldest_date && acc.latest_date) ? `區間 ${acc.oldest_date} ~ ${acc.latest_date} · ` : "";
+            subEl.textContent = `${rangePart}更新 ${formatShortTime(acc.scraped_at)}`;
+
+            const toolbar = document.createElement("div");
+            toolbar.className = "account-toolbar";
+
+            const scrapeBtns = document.createElement("div");
+            scrapeBtns.className = "account-btn-group";
             const updBtn = document.createElement("button");
             updBtn.type = "button";
             updBtn.className = "btn btn-sm btn-quick-scrape";
@@ -476,29 +515,18 @@
             bfBtn.textContent = "接續舊文";
             bfBtn.disabled = state.isBusy;
             bfBtn.addEventListener("click", () => launchQuickAccountScrape(acc, "backfill"));
+            scrapeBtns.append(updBtn, bfBtn);
 
-            const viewBtn = document.createElement("button");
-            viewBtn.type = "button";
-            viewBtn.className = "btn btn-sm btn-primary";
-            viewBtn.textContent = "載入檢視";
-            viewBtn.addEventListener("click", () => loadAccount(acc.username));
-
-            const delBtn = document.createElement("button");
-            delBtn.type = "button";
-            delBtn.className = "btn btn-sm btn-danger";
-            delBtn.textContent = "刪除";
-            delBtn.addEventListener("click", () => handleDeleteAccount(acc.username));
-
-            actions.append(
-              updBtn,
-              bfBtn,
+            const exportBtns = document.createElement("div");
+            exportBtns.className = "account-btn-group";
+            exportBtns.append(
               createExportBtn("MD", acc.username, "md"),
               createExportBtn("Excel", acc.username, "xlsx"),
-              createExportBtn("CSV", acc.username, "csv"),
-              viewBtn,
-              delBtn
+              createExportBtn("CSV", acc.username, "csv")
             );
-            row.append(meta, actions);
+            toolbar.append(scrapeBtns, exportBtns);
+
+            row.append(topRow, subEl, toolbar);
             frag.appendChild(row);
           }
           listEl.replaceChildren(frag);
