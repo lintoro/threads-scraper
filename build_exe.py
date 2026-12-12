@@ -12,9 +12,14 @@ BASE_DIR = Path(__file__).resolve().parent
 
 def _validate_build_inputs() -> None:
     """打包前安全檢核：確認靜態資源存在且命令與打包清單不含敏感目錄。"""
-    static_index = BASE_DIR / "static" / "index.html"
-    if not static_index.is_file():
-        raise FileNotFoundError(f"找不到前端檔案：{static_index}")
+    required_static_files = (
+        BASE_DIR / "static" / "index.html",
+        BASE_DIR / "static" / "js" / "charts.js",
+        BASE_DIR / "static" / "js" / "extensions.js",
+    )
+    for file_path in required_static_files:
+        if not file_path.is_file():
+            raise FileNotFoundError(f"找不到前端檔案：{file_path}")
 
 
 def main() -> int:
@@ -48,6 +53,10 @@ def main() -> int:
         "static;static",
         "--collect-all",
         "playwright",
+        "--collect-submodules",
+        "backend",
+        "--hidden-import",
+        "httpx",
         "--hidden-import",
         "uvicorn.logging",
         "--hidden-import",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import mimetypes
 import re
 import urllib.parse
 import uuid
@@ -18,10 +19,16 @@ from typing import Any, Literal
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.core import config, exporter, scraper
+from backend.routers import extensions
+
+# 確保 Windows 註冊表異常時仍維持正確的靜態資源 MIME 類型，避免 X-Content-Type-Options: nosniff 阻擋載入
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +66,14 @@ class TaskState:
     """單一執行中的登入或抓取任務狀態快照（保留最後一次結果直到下次任務啟動）。"""
 
     task_id: str | None = None
-    task_type: Literal["idle", "login", "scrape"] = "idle"
+    task_type: Literal[
+        "idle",
+        "login",
+        "scrape",
+        "trends_fetch",
+        "trend_posts",
+        "replies_scrape",
+    ] = "idle"
     status: Literal[
         "idle",
         "running",
@@ -76,6 +90,10 @@ class TaskState:
         "scraping_tab",
         "waiting_confirm",
         "expanding_threads",
+        "fetching_trends",
+        "scraping_keyword_posts",
+        "scraping_replies",
+        "expanding_reply_depth",
         "exporting",
         "done",
     ] = "idle"
@@ -86,6 +104,7 @@ class TaskState:
     logs: deque[dict[str, str]] = field(default_factory=lambda: deque(maxlen=200))
     error: str | None = None
     result_username: str | None = None
+    result_id: str | None = None
     started_at: str | None = None
     finished_at: str | None = None
     confirm_prompt: str | None = None
@@ -119,6 +138,7 @@ class TaskState:
             "logs": list(self.logs),
             "error": self.error,
             "result_username": self.result_username,
+            "result_id": self.result_id,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "confirm_prompt": self.confirm_prompt,
@@ -160,19 +180,30 @@ def _is_busy() -> bool:
 
 def _reset_task_state(
     task_id: str,
-    task_type: Literal["login", "scrape"],
+    task_type: Literal[
+        "login",
+        "scrape",
+        "trends_fetch",
+        "trend_posts",
+        "replies_scrape",
+    ],
     stage: Literal[
         "launching_browser",
         "waiting_login",
         "scraping_tab",
         "waiting_confirm",
         "expanding_threads",
+        "fetching_trends",
+        "scraping_keyword_posts",
+        "scraping_replies",
+        "expanding_reply_depth",
         "exporting",
         "done",
     ],
     progress_pct: int,
     result_username: str | None = None,
     init_message: str = "",
+    result_id: str | None = None,
 ) -> None:
     """重設單一任務狀態、取消事件與確認同步原語。"""
     global _task_state, _confirm_decision
@@ -187,6 +218,7 @@ def _reset_task_state(
         stage=stage,
         progress_pct=progress_pct,
         result_username=result_username,
+        result_id=result_id,
         started_at=_now_iso(),
     )
     if init_message:
@@ -259,6 +291,10 @@ def _apply_progress_event(
         "scraping_tab",
         "waiting_confirm",
         "expanding_threads",
+        "fetching_trends",
+        "scraping_keyword_posts",
+        "scraping_replies",
+        "expanding_reply_depth",
         "exporting",
         "done",
     ):
@@ -749,6 +785,14 @@ async def _handle_unexpected_error(request: Request, _exc: Exception) -> JSONRes
     return _json_error_response(
         500, "伺服器發生未預期錯誤。", "INTERNAL_ERROR", request.url.path
     )
+
+
+app.mount(
+    "/static",
+    StaticFiles(directory=config.RESOURCE_DIR / "static"),
+    name="static",
+)
+app.include_router(extensions.router)
 
 
 @app.get("/", include_in_schema=False)

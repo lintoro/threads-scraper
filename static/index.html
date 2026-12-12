@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Threads 帳號貼文擷取與匯出儀表板 v2.0</title>
+  <title>Threads 帳號貼文擷取與匯出儀表板 v3.0</title>
   <style>
     :root {
       --bg: #f1f5f9; --card: #ffffff; --border: #e2e8f0; --text: #0f172a; --muted: #64748b;
@@ -105,10 +105,55 @@
     .pagination { display: flex; justify-content: center; align-items: center; gap: 12px; margin-top: 16px; }
     .empty-state { text-align: center; padding: 28px 16px; color: var(--muted); background: #f8fafc; border: 1px dashed var(--border); border-radius: 10px; }
     mark { background: #fef08a; color: #0f172a; padding: 0 2px; border-radius: 3px; }
+    .main-nav { display: flex; flex-wrap: wrap; gap: 8px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; box-shadow: var(--shadow); margin-bottom: 16px; }
+    .main-tab-btn { flex: 1 1 180px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 14px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--muted); font-size: 14px; font-weight: 600; cursor: pointer; transition: background 0.15s, color 0.15s, border-color 0.15s; }
+    .main-tab-btn:hover { background: #f8fafc; color: var(--text); }
+    .main-tab-btn:focus-visible { outline: 2px solid #93c5fd; outline-offset: 1px; }
+    .main-tab-btn.active { background: var(--accent); border-color: var(--accent); color: #ffffff; box-shadow: 0 1px 2px rgba(37, 99, 235, 0.2); }
+    .chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
+    .chart-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; box-shadow: var(--shadow); min-width: 0; }
+    .chart-card-full { grid-column: 1 / -1; }
+    .chart-card-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .chart-card-title { margin: 0; font-size: 15px; font-weight: 700; }
+    .chart-card-sub { font-size: 12px; color: var(--muted); }
+    .chart-empty { padding: 22px 14px; font-size: 13px; }
+    .bar-list { display: flex; flex-direction: column; gap: 10px; }
+    .bar-row { display: flex; flex-direction: column; gap: 4px; }
+    .bar-meta { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13px; }
+    .bar-title-wrap { display: flex; align-items: baseline; gap: 6px; min-width: 0; flex-wrap: wrap; }
+    .bar-label { font-weight: 600; color: var(--text); word-break: break-word; }
+    .bar-sub { font-size: 12px; color: var(--muted); }
+    .bar-val { font-weight: 700; color: var(--accent); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .bar-track { height: 9px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; width: 0%; background: var(--accent); border-radius: 999px; transition: width 0.25s ease; }
+    .canvas-chart-wrap { position: relative; width: 100%; min-height: 160px; }
+    .chart-canvas { display: block; width: 100%; }
+    .chart-tooltip { position: absolute; pointer-events: none; background: rgba(15, 23, 42, 0.92); color: #f8fafc; padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 1.45; box-shadow: 0 4px 12px rgba(15, 23, 42, 0.25); z-index: 20; white-space: nowrap; }
+    .chart-tooltip-title { font-weight: 700; color: #93c5fd; margin-bottom: 1px; }
+    .chart-tooltip-val { font-weight: 600; font-variant-numeric: tabular-nums; }
+    .chart-tooltip-hint { font-size: 11px; color: #cbd5e1; margin-top: 2px; }
+    .donut-wrap { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 18px; }
+    .donut-svg { width: 176px; height: 176px; flex-shrink: 0; }
+    .donut-legend { flex: 1 1 180px; display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+    .donut-legend-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; padding: 4px 8px; border-radius: 7px; background: #f8fafc; }
+    .donut-legend-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .donut-swatch { width: 11px; height: 11px; border-radius: 3px; flex-shrink: 0; }
+    .donut-legend-label { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .donut-legend-val { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .heatmap-wrap { display: flex; flex-direction: column; gap: 10px; }
+    .heatmap-controls { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .heatmap-hint { font-size: 12px; color: var(--muted); }
+    .heatmap-mode-group { display: inline-flex; gap: 6px; }
+    .heatmap-scroll { overflow-x: auto; padding-bottom: 4px; }
+    .heatmap-grid { display: grid; grid-template-columns: 46px repeat(24, minmax(20px, 1fr)); gap: 3px; min-width: 560px; align-items: center; }
+    .heatmap-corner, .heatmap-hour { font-size: 11px; color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; padding-bottom: 2px; }
+    .heatmap-day { font-size: 12px; font-weight: 600; color: var(--muted); padding-right: 6px; text-align: right; white-space: nowrap; }
+    .heatmap-cell { height: 22px; border-radius: 4px; background: #f1f5f9; border: 1px solid rgba(226, 232, 240, 0.8); transition: transform 0.1s ease; cursor: default; }
+    .heatmap-cell:hover { transform: scale(1.12); border-color: var(--accent); z-index: 2; }
     .hidden { display: none !important; }
-    @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
-    @media (max-width: 760px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
-    @media (max-width: 520px) { .row-2 { grid-template-columns: 1fr; } }
+    @media (max-width: 900px) { .grid-2, .chart-grid { grid-template-columns: 1fr; } }
+    @media (max-width: 760px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } .main-tab-btn { flex: 1 1 calc(50% - 8px); } }
+    @media (max-width: 520px) { .row-2 { grid-template-columns: 1fr; } .main-tab-btn { flex: 1 1 100%; } }
   </style>
 </head>
 <body>
@@ -127,11 +172,42 @@
       </div>
     </header>
 
+    <nav class="main-nav" aria-label="主功能分頁導覽" role="tablist">
+      <button type="button" class="main-tab-btn active" role="tab" aria-selected="true" aria-controls="panel-tab-accounts" data-main-tab="accounts">帳號貼文抓取</button>
+      <button type="button" class="main-tab-btn" role="tab" aria-selected="false" aria-controls="panel-tab-trends" data-main-tab="trends">趨勢關鍵字雷達</button>
+      <button type="button" class="main-tab-btn" role="tab" aria-selected="false" aria-controls="panel-tab-replies" data-main-tab="replies">單篇回應深度爬蟲</button>
+      <button type="button" class="main-tab-btn" role="tab" aria-selected="false" aria-controls="panel-tab-analytics" data-main-tab="analytics">數據視覺化 &amp; AI 分析</button>
+    </nav>
+
     <div id="alert-box" class="alert hidden" role="alert">
       <span id="alert-msg"></span>
       <button id="alert-close" type="button" class="alert-close" aria-label="關閉訊息">×</button>
     </div>
 
+    <section id="progress-panel" class="panel progress-panel hidden" aria-label="即時進度與記錄">
+      <div class="panel-head">
+        <h2 class="panel-title">任務執行狀態：<span id="prog-title">待機中</span></h2>
+        <button id="btn-cancel" type="button" class="btn btn-danger btn-sm">停止並儲存</button>
+      </div>
+      <div class="progress-bar-wrap"><div id="prog-bar" class="progress-bar-fill"></div></div>
+      <div class="progress-stats">
+        <span>進度：<strong id="prog-pct">0%</strong></span>
+        <span>階段：<strong id="prog-stage">-</strong></span>
+        <span>目前分頁：<strong id="prog-tab">-</strong></span>
+        <span>已暫存：<strong id="prog-count">0 篇</strong></span>
+        <span>最舊貼文時間：<strong id="prog-oldest">-</strong></span>
+      </div>
+      <div id="prog-export" class="export-bar hidden" style="margin-top: 8px; margin-bottom: 10px; padding-bottom: 10px;">
+        <span style="font-weight: 600; font-size: 13px; color: var(--muted);">立即下載結果：</span>
+        <a id="prog-exp-md" class="btn btn-sm" href="#">Markdown</a>
+        <a id="prog-exp-xlsx" class="btn btn-sm" href="#">Excel (.xlsx)</a>
+        <a id="prog-exp-csv" class="btn btn-sm" href="#">CSV</a>
+        <a id="prog-exp-json" class="btn btn-sm" href="#">JSON</a>
+      </div>
+      <div id="log-box" class="log-box" aria-live="polite"></div>
+    </section>
+
+    <div id="panel-tab-accounts" role="tabpanel">
     <div class="grid-2">
       <section class="panel" aria-label="任務設定表單">
         <div class="panel-head"><h2 class="panel-title">新增抓取任務</h2></div>
@@ -194,29 +270,6 @@
       </section>
     </div>
 
-    <section id="progress-panel" class="panel progress-panel hidden" aria-label="即時進度與記錄">
-      <div class="panel-head">
-        <h2 class="panel-title">任務執行狀態：<span id="prog-title">待機中</span></h2>
-        <button id="btn-cancel" type="button" class="btn btn-danger btn-sm">停止並儲存</button>
-      </div>
-      <div class="progress-bar-wrap"><div id="prog-bar" class="progress-bar-fill"></div></div>
-      <div class="progress-stats">
-        <span>進度：<strong id="prog-pct">0%</strong></span>
-        <span>階段：<strong id="prog-stage">-</strong></span>
-        <span>目前分頁：<strong id="prog-tab">-</strong></span>
-        <span>已暫存：<strong id="prog-count">0 篇</strong></span>
-        <span>最舊貼文時間：<strong id="prog-oldest">-</strong></span>
-      </div>
-      <div id="prog-export" class="export-bar hidden" style="margin-top: 8px; margin-bottom: 10px; padding-bottom: 10px;">
-        <span style="font-weight: 600; font-size: 13px; color: var(--muted);">立即下載結果：</span>
-        <a id="prog-exp-md" class="btn btn-sm" href="#">Markdown</a>
-        <a id="prog-exp-xlsx" class="btn btn-sm" href="#">Excel (.xlsx)</a>
-        <a id="prog-exp-csv" class="btn btn-sm" href="#">CSV</a>
-        <a id="prog-exp-json" class="btn btn-sm" href="#">JSON</a>
-      </div>
-      <div id="log-box" class="log-box" aria-live="polite"></div>
-    </section>
-
     <section class="panel" aria-label="貼文瀏覽與匯出儀表板">
       <div class="panel-head">
         <div>
@@ -260,6 +313,34 @@
         </div>
       </div>
     </section>
+    </div>
+
+    <div id="panel-tab-trends" class="hidden" role="tabpanel">
+      <section class="panel" aria-label="趨勢關鍵字雷達">
+        <div class="panel-head">
+          <h2 class="panel-title">趨勢關鍵字雷達</h2>
+        </div>
+        <div id="trends-root" class="empty-state">趨勢關鍵字雷達模組準備中（將於後續階段提供官方 Top 10 趨勢榜單與自訂關注關鍵字擷取功能）。</div>
+      </section>
+    </div>
+
+    <div id="panel-tab-replies" class="hidden" role="tabpanel">
+      <section class="panel" aria-label="單篇回應深度爬蟲">
+        <div class="panel-head">
+          <h2 class="panel-title">單篇回應深度爬蟲</h2>
+        </div>
+        <div id="replies-root" class="empty-state">單篇回應深度爬蟲模組準備中（將於後續階段提供單篇貼文網址擷取、層級樹狀檢視與多格式匯出功能）。</div>
+      </section>
+    </div>
+
+    <div id="panel-tab-analytics" class="hidden" role="tabpanel">
+      <section class="panel" aria-label="數據視覺化與 AI 爆文分析">
+        <div class="panel-head">
+          <h2 class="panel-title">數據視覺化 &amp; AI 分析</h2>
+        </div>
+        <div id="analytics-root" class="empty-state">數據視覺化與 AI 分析模組準備中（將於後續階段提供多維度統計圖表、整合報表匯出與純記憶體 LLM 爆文分析功能）。</div>
+      </section>
+    </div>
   </div>
 
   <div id="modal-since-warn" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-since-title">
@@ -1114,5 +1195,7 @@
       document.addEventListener("DOMContentLoaded", init);
     })();
   </script>
+  <script src="/static/js/charts.js"></script>
+  <script src="/static/js/extensions.js"></script>
 </body>
 </html>

@@ -6,11 +6,13 @@ import csv
 import html
 import io
 import json
+import math
 import os
 import re
 import shutil
 import uuid
 import zipfile
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -28,6 +30,8 @@ CATEGORY_LABELS = {
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 _XML_ILLEGAL_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_SHEET_NAME_INVALID_RE = re.compile(r"[\\/?*\[\]:\x00-\x1f]")
+_MAX_EXCEL_SHEET_NAME_LEN = 31
 _SPREADSHEET_HEADERS = (
     "分類",
     "作者",
@@ -42,6 +46,7 @@ _SPREADSHEET_HEADERS = (
     "附帶媒體連結",
 )
 _XLSX_COL_WIDTHS = (10, 18, 24, 55, 10, 10, 10, 36, 36, 36, 45)
+_XLSX_NUMERIC_COLS = frozenset({4, 5, 6})  # 愛心數、留言數、轉發數 (0-based)
 _XLSX_HYPERLINK_COLS = {7, 8, 9}  # 貼文連結、回覆對象連結、引用貼文連結 (0-based)
 _CSV_COLUMNS = (
     "category_label",
@@ -542,51 +547,79 @@ def _build_xlsx_styles_xml() -> str:
     )
 
 
-def render_xlsx(payload: dict[str, Any]) -> bytes:
-    """僅使用 Python 內建標準庫將貼文資料渲染為標準 .xlsx 位元組。"""
-    cols_xml = "".join(
-        f'<col min="{idx}" max="{idx}" width="{width}" customWidth="1"/>'
-        for idx, width in enumerate(_XLSX_COL_WIDTHS, start=1)
-    )
+def _sanitize_sheet_name(raw_name: Any, fallback_idx: int, used_lower: set[str]) -> str:
+    """過濾 Excel 工作表非法字元（\\ / ? * [ ] : 與控制字元）、截斷至 <= 31 字元並確保不重名。"""
+    text = "" if raw_name is None else str(raw_name)
+    cleaned = _SHEET_NAME_INVALID_RE.sub("", text).strip().strip("'")
+    cleaned = cleaned[:_MAX_EXCEL_SHEET_NAME_LEN].rstrip("'")
+    if not cleaned:
+        cleaned = f"Sheet{fallback_idx}"
+
+    candidate = cleaned
+    suffix_num = 2
+    while candidate.lower() in used_lower:
+        suffix = f"_{suffix_num}"
+        max_base = _MAX_EXCEL_SHEET_NAME_LEN - len(suffix)
+        base = cleaned[:max_base].rstrip("'") or "Sheet"
+        candidate = f"{base[:max_base]}{suffix}"
+        suffix_num += 1
+
+    used_lower.add(candidate.lower())
+    return candidate
+
+
+def _build_worksheet_xml(
+    headers: Sequence[str],
+    col_widths: Sequence[int | float],
+    numeric_cols: set[int] | frozenset[int] | Sequence[int],
+    hyperlink_cols: set[int] | frozenset[int] | Sequence[int],
+    rows: Sequence[Sequence[Any]],
+    *,
+    freeze_header: bool = True,
+    outline_levels: Sequence[int] | None = None,
+) -> tuple[str, str]:
+    """組裝單一工作表的 sheet.xml 與 sheet.xml.rels XML 字串。"""
+    numeric_col_set = set(numeric_cols)
+    hyperlink_col_set = set(hyperlink_cols)
+
+    effective_widths = list(col_widths) if col_widths else [18] * len(headers)
+    cols_section = ""
+    if effective_widths:
+        cols_xml = "".join(
+            f'<col min="{idx}" max="{idx}" width="{width}" customWidth="1"/>'
+            for idx, width in enumerate(effective_widths, start=1)
+        )
+        cols_section = f"<cols>{cols_xml}</cols>"
 
     rows_xml: list[str] = []
     hyperlinks: list[tuple[str, str, str]] = []  # (cell_ref, rel_id, url)
 
     # 第 1 列：標題列（套用粗體＋淺灰底樣式 s="1"）
     header_cells = "".join(
-        f'<c r="{_col_letter(c_idx)}1" t="inlineStr" s="1"><is><t>{_clean_xml_text(title)}</t></is></c>'
-        for c_idx, title in enumerate(_SPREADSHEET_HEADERS, start=1)
+        f'<c r="{_col_letter(c_idx)}1" t="inlineStr" s="1">'
+        f"<is><t>{_clean_xml_text(_sanitize_spreadsheet_cell(title))}</t></is></c>"
+        for c_idx, title in enumerate(headers, start=1)
     )
     rows_xml.append(f'<row r="1">{header_cells}</row>')
 
-    default_username = payload.get("username") or ""
-    for row_idx, post in enumerate(payload.get("posts") or [], start=2):
-        cat = post.get("category", "threads")
-        cat_label = post.get("category_label") or CATEGORY_LABELS.get(cat, cat)
-        media_joined = "\n".join(post.get("media_urls") or [])
-        raw_row: list[Any] = [
-            cat_label,
-            post.get("username") or default_username,
-            post.get("published_at") or "",
-            post.get("text") or "",
-            post.get("like_count"),
-            post.get("reply_count"),
-            post.get("repost_count"),
-            post.get("url") or "",
-            post.get("reply_to_url") or "",
-            post.get("quoted_post_url") or "",
-            media_joined,
-        ]
-
+    for data_idx, raw_row in enumerate(rows):
+        row_idx = data_idx + 2
         cells_xml: list[str] = []
         for col_idx, val in enumerate(raw_row):
             cell_ref = f"{_col_letter(col_idx + 1)}{row_idx}"
-            if col_idx in (4, 5, 6) and isinstance(val, (int, float)) and not isinstance(val, bool):
+            if (
+                col_idx in numeric_col_set
+                and isinstance(val, (int, float))
+                and not isinstance(val, bool)
+                and math.isfinite(val)
+            ):
                 cells_xml.append(f'<c r="{cell_ref}" t="n"><v>{val}</v></c>')
                 continue
 
             raw_str = "" if val is None else str(val)
-            is_valid_http = col_idx in _XLSX_HYPERLINK_COLS and raw_str.startswith(("http://", "https://"))
+            is_valid_http = col_idx in hyperlink_col_set and raw_str.startswith(
+                ("http://", "https://")
+            )
             style_attr = ""
             if is_valid_http:
                 rel_id = f"rId{len(hyperlinks) + 1}"
@@ -595,10 +628,17 @@ def render_xlsx(payload: dict[str, Any]) -> bytes:
 
             safe_text = _clean_xml_text(_sanitize_spreadsheet_cell(val))
             cells_xml.append(
-                f'<c r="{cell_ref}" t="inlineStr"{style_attr}><is><t xml:space="preserve">{safe_text}</t></is></c>'
+                f'<c r="{cell_ref}" t="inlineStr"{style_attr}>'
+                f'<is><t xml:space="preserve">{safe_text}</t></is></c>'
             )
 
-        rows_xml.append(f'<row r="{row_idx}">{"".join(cells_xml)}</row>')
+        outline_attr = ""
+        if outline_levels is not None and data_idx < len(outline_levels):
+            lvl = outline_levels[data_idx]
+            if isinstance(lvl, int) and not isinstance(lvl, bool) and lvl > 0:
+                outline_attr = f' outlineLevel="{min(lvl, 7)}"'
+
+        rows_xml.append(f'<row r="{row_idx}"{outline_attr}>{"".join(cells_xml)}</row>')
 
     hyperlinks_xml = ""
     if hyperlinks:
@@ -607,16 +647,23 @@ def render_xlsx(payload: dict[str, Any]) -> bytes:
         )
         hyperlinks_xml = f"<hyperlinks>{hl_items}</hyperlinks>"
 
-    sheet1_xml = (
+    if freeze_header:
+        sheet_views_xml = (
+            "<sheetViews>"
+            '<sheetView workbookViewId="0">'
+            '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+            "</sheetView>"
+            "</sheetViews>"
+        )
+    else:
+        sheet_views_xml = '<sheetViews><sheetView workbookViewId="0"/></sheetViews>'
+
+    sheet_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
         'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-        "<sheetViews>"
-        '<sheetView workbookViewId="0">'
-        '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
-        "</sheetView>"
-        "</sheetViews>"
-        f"<cols>{cols_xml}</cols>"
+        f"{sheet_views_xml}"
+        f"{cols_section}"
         f'<sheetData>{"".join(rows_xml)}</sheetData>'
         f"{hyperlinks_xml}"
         "</worksheet>"
@@ -628,13 +675,53 @@ def render_xlsx(payload: dict[str, Any]) -> bytes:
         f'Target="{_clean_xml_text(url)}" TargetMode="External"/>'
         for _, rid, url in hyperlinks
     )
-    sheet1_rels_xml = (
+    rels_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
         f"{rels_items}"
         "</Relationships>"
     )
 
+    return sheet_xml, rels_xml
+
+
+def _build_workbook_xlsx(sheets: list[dict[str, Any]]) -> bytes:
+    """動態將單一或多個工作表規格封裝為標準 OpenXML .xlsx 位元組。"""
+    if not sheets:
+        raise ValueError("至少需要提供一個工作表")
+
+    used_names_lower: set[str] = set()
+    resolved_names: list[str] = []
+    rendered_sheets: list[tuple[str, str]] = []
+
+    for idx, sheet in enumerate(sheets, start=1):
+        safe_name = _sanitize_sheet_name(sheet.get("name"), idx, used_names_lower)
+        resolved_names.append(safe_name)
+
+        headers = sheet.get("headers") or ()
+        col_widths = sheet.get("col_widths") or ()
+        numeric_cols = sheet.get("numeric_cols") or ()
+        hyperlink_cols = sheet.get("hyperlink_cols") or ()
+        rows = sheet.get("rows") or ()
+        freeze_header = bool(sheet.get("freeze_header", True))
+        outline_levels = sheet.get("outline_levels")
+
+        sheet_xml, rels_xml = _build_worksheet_xml(
+            headers=headers,
+            col_widths=col_widths,
+            numeric_cols=numeric_cols,
+            hyperlink_cols=hyperlink_cols,
+            rows=rows,
+            freeze_header=freeze_header,
+            outline_levels=outline_levels,
+        )
+        rendered_sheets.append((sheet_xml, rels_xml))
+
+    sheet_overrides = "".join(
+        f'<Override PartName="/xl/worksheets/sheet{idx}.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        for idx in range(1, len(rendered_sheets) + 1)
+    )
     content_types_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -642,8 +729,7 @@ def render_xlsx(payload: dict[str, Any]) -> bytes:
         '<Default Extension="xml" ContentType="application/xml"/>'
         '<Override PartName="/xl/workbook.xml" '
         'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-        '<Override PartName="/xl/worksheets/sheet1.xml" '
-        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        f"{sheet_overrides}"
         '<Override PartName="/xl/styles.xml" '
         'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
         "</Types>"
@@ -658,23 +744,30 @@ def render_xlsx(payload: dict[str, Any]) -> bytes:
         "</Relationships>"
     )
 
+    sheet_entries = "".join(
+        f'<sheet name="{_clean_xml_text(name)}" sheetId="{idx}" r:id="rId{idx}"/>'
+        for idx, name in enumerate(resolved_names, start=1)
+    )
     workbook_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
         'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-        "<sheets>"
-        '<sheet name="Threads 貼文" sheetId="1" r:id="rId1"/>'
-        "</sheets>"
+        f"<sheets>{sheet_entries}</sheets>"
         "</workbook>"
     )
 
+    workbook_sheet_rels = "".join(
+        f'<Relationship Id="rId{idx}" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+        f'Target="worksheets/sheet{idx}.xml"/>'
+        for idx in range(1, len(rendered_sheets) + 1)
+    )
+    styles_rel_id = f"rId{len(rendered_sheets) + 1}"
     workbook_rels_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        '<Relationship Id="rId1" '
-        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
-        'Target="worksheets/sheet1.xml"/>'
-        '<Relationship Id="rId2" '
+        f"{workbook_sheet_rels}"
+        f'<Relationship Id="{styles_rel_id}" '
         'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" '
         'Target="styles.xml"/>'
         "</Relationships>"
@@ -687,10 +780,51 @@ def render_xlsx(payload: dict[str, Any]) -> bytes:
         zf.writestr("xl/workbook.xml", workbook_xml.encode("utf-8"))
         zf.writestr("xl/_rels/workbook.xml.rels", workbook_rels_xml.encode("utf-8"))
         zf.writestr("xl/styles.xml", _build_xlsx_styles_xml().encode("utf-8"))
-        zf.writestr("xl/worksheets/sheet1.xml", sheet1_xml.encode("utf-8"))
-        zf.writestr("xl/_rels/sheet1.xml.rels", sheet1_rels_xml.encode("utf-8"))
+        for idx, (sheet_xml, rels_xml) in enumerate(rendered_sheets, start=1):
+            zf.writestr(f"xl/worksheets/sheet{idx}.xml", sheet_xml.encode("utf-8"))
+            rels_bytes = rels_xml.encode("utf-8")
+            zf.writestr(f"xl/worksheets/_rels/sheet{idx}.xml.rels", rels_bytes)
+            zf.writestr(f"xl/_rels/sheet{idx}.xml.rels", rels_bytes)
 
     return buf.getvalue()
+
+
+def render_xlsx(payload: dict[str, Any]) -> bytes:
+    """僅使用 Python 內建標準庫將貼文資料渲染為標準 .xlsx 位元組。"""
+    default_username = payload.get("username") or ""
+    rows: list[list[Any]] = []
+    for post in payload.get("posts") or []:
+        cat = post.get("category", "threads")
+        cat_label = post.get("category_label") or CATEGORY_LABELS.get(cat, cat)
+        media_joined = "\n".join(post.get("media_urls") or [])
+        rows.append(
+            [
+                cat_label,
+                post.get("username") or default_username,
+                post.get("published_at") or "",
+                post.get("text") or "",
+                post.get("like_count"),
+                post.get("reply_count"),
+                post.get("repost_count"),
+                post.get("url") or "",
+                post.get("reply_to_url") or "",
+                post.get("quoted_post_url") or "",
+                media_joined,
+            ]
+        )
+
+    return _build_workbook_xlsx(
+        [
+            {
+                "name": "Threads 貼文",
+                "headers": _SPREADSHEET_HEADERS,
+                "col_widths": _XLSX_COL_WIDTHS,
+                "numeric_cols": _XLSX_NUMERIC_COLS,
+                "hyperlink_cols": _XLSX_HYPERLINK_COLS,
+                "rows": rows,
+            }
+        ]
+    )
 
 
 def save_all_formats(

@@ -6,6 +6,7 @@ import contextlib
 import os
 import re
 import sys
+import urllib.parse
 from datetime import timedelta, timezone
 from pathlib import Path
 
@@ -20,10 +21,21 @@ RESOURCE_DIR = (
 BASE_DIR = Path(sys.executable).resolve().parent if IS_FROZEN else _PROJECT_ROOT
 
 DATA_DIR = BASE_DIR / "收藏資料"
+TRENDS_DIR = DATA_DIR / "_trends"
+REPLIES_DIR = DATA_DIR / "_replies"
 BROWSER_PROFILE_DIR = BASE_DIR / ".browser_profile"
 TAIPEI_TZ = timezone(timedelta(hours=8))
 
 _USERNAME_RE = re.compile(r"^[a-z0-9._]{1,30}$")
+_POST_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{4,32}$")
+_ALLOWED_THREADS_HOSTS = frozenset(
+    {
+        "www.threads.com",
+        "threads.com",
+        "www.threads.net",
+        "threads.net",
+    }
+)
 _WINDOWS_RESERVED_NAMES = frozenset(
     {
         "CON",
@@ -59,6 +71,94 @@ def validate_username(raw: str) -> str:
         raise ValueError("帳號名稱包含不安全的路徑結構")
 
     return username
+
+
+def get_trends_dir() -> Path:
+    """依目前 DATA_DIR 動態計算趨勢快取目錄，確保測試 monkeypatch 時正確隔離。"""
+    return DATA_DIR / "_trends"
+
+
+def get_replies_dir() -> Path:
+    """依目前 DATA_DIR 動態計算單篇回應快取目錄，確保測試 monkeypatch 時正確隔離。"""
+    return DATA_DIR / "_replies"
+
+
+def validate_post_code(code: str) -> str:
+    """嚴格驗證 Threads 貼文短代碼，防範路徑遍歷與系統保留名稱。"""
+    if not isinstance(code, str):
+        raise ValueError("貼文代碼必須為字串")  # noqa: TRY004
+    if not code:
+        raise ValueError("貼文代碼不可為空")
+    if not _POST_CODE_RE.fullmatch(code):
+        raise ValueError("貼文代碼僅允許英數字、底線 (_) 與連字號 (-)，長度 4 至 32 字元")
+    if code.upper() in _WINDOWS_RESERVED_NAMES:
+        raise ValueError(f"貼文代碼不可使用系統保留名稱：{code}")
+
+    replies_root = get_replies_dir().resolve()
+    target_path = (get_replies_dir() / code).resolve()
+    if not target_path.is_relative_to(replies_root) or target_path == replies_root:
+        raise ValueError("貼文代碼包含不安全的路徑結構")
+
+    return code
+
+
+def validate_post_url(raw: str) -> tuple[str, str, str]:
+    """驗證並正規化 Threads 貼文連結，回傳 (username, post_code, canonical_url)。"""
+    if not isinstance(raw, str):
+        raise ValueError("貼文連結必須為字串")  # noqa: TRY004
+
+    cleaned = raw.strip()
+    if not cleaned:
+        raise ValueError("貼文連結不可為空")
+    if "\\" in cleaned or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError("貼文連結包含非法空白、反斜線或控制字元")
+
+    parsed = urllib.parse.urlsplit(cleaned)
+    if parsed.scheme.lower() != "https":
+        raise ValueError("貼文連結必須使用 https:// 協定")
+    if parsed.username is not None or parsed.password is not None or parsed.port is not None:
+        raise ValueError("貼文連結不可包含帳號密碼或自訂連接埠")
+
+    host = (parsed.hostname or "").lower()
+    if host not in _ALLOWED_THREADS_HOSTS or parsed.netloc.lower() not in _ALLOWED_THREADS_HOSTS:
+        raise ValueError("貼文連結網域必須為 threads.com 或 threads.net")
+
+    unquoted_path = urllib.parse.unquote(parsed.path)
+    if ".." in unquoted_path or "\\" in unquoted_path:
+        raise ValueError("貼文連結路徑包含不安全的結構")
+
+    normalized_path = parsed.path.rstrip("/")
+    parts = normalized_path.split("/")
+    if len(parts) != 4 or parts[0] != "" or not parts[1].startswith("@") or parts[2] != "post":
+        raise ValueError("貼文連結格式錯誤，標準格式為 https://www.threads.com/@帳號/post/貼文代碼")
+
+    raw_user = parts[1][1:]
+    if not raw_user or raw_user.startswith("@"):
+        raise ValueError("貼文連結中的帳號名稱格式無效")
+    raw_code = parts[3]
+
+    username = validate_username(raw_user)
+    post_code = validate_post_code(raw_code)
+    canonical_url = f"https://www.threads.com/@{username}/post/{post_code}"
+    return username, post_code, canonical_url
+
+
+def validate_keyword(raw: str) -> str:
+    """驗證趨勢或搜尋關鍵字：去除前後空白、拒絕控制字元與路徑符號、限制 1 至 64 字元。"""
+    if not isinstance(raw, str):
+        raise ValueError("關鍵字必須為字串")  # noqa: TRY004
+    if any(ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F for ch in raw):
+        raise ValueError("關鍵字不可包含控制字元或換行符號")
+
+    keyword = raw.strip()
+    if not keyword:
+        raise ValueError("關鍵字不可為空")
+    if len(keyword) > 64:
+        raise ValueError("關鍵字長度不可超過 64 字元")
+    if "/" in keyword or "\\" in keyword or ".." in keyword:
+        raise ValueError("關鍵字不可包含路徑字元（/、\\ 或 ..）")
+
+    return keyword
 
 
 def detect_browsers() -> dict[str, bool]:
