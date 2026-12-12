@@ -1,7 +1,26 @@
 # 專案開發進度總表 (PROGRESS.md)
 
-> **當前版本**：`v2.1.0`  
-> **最後更新**：2026-12-05  
+> **當前版本**：`v3.0.0-alpha`（Phase 1 & Phase 2 完成；Phase 3 & Phase 4 待續）  
+> **最後更新**：2026-12-12  
+
+---
+
+## 進行中里程碑
+
+### v3.0.0 — 擴充平台（多頁籤 / 視覺化圖表 / 單篇回應 / 趨勢與 LLM）
+完整設計規格見 [`docs/SDD_v3.md`](docs/SDD_v3.md)（v3.1 定稿版）。
+- [x] **Phase 1 — 擴充掛載殼、圖表引擎與多工作表匯出基礎**（commit `9a23721`）：
+  - `backend/core/config.py` 新增動態路徑與 `validate_post_url` / `validate_post_code` / `validate_keyword`。
+  - `backend/core/exporter.py` 抽離 `_build_worksheet_xml` 與多工作表 `_build_workbook_xlsx`。
+  - `backend/app.py` 掛載 `/static`、`TaskState` 擴充與 `backend/routers/extensions.py`；`build_exe.py` 加入 `--collect-submodules backend`。
+  - 前端建立 4 分頁導覽與零外部 CDN 圖表引擎 `static/js/charts.js`（CSS 橫條、7×24 熱力矩陣、Canvas 折線/散點、SVG 環圈）。
+- [x] **Phase 2 — 本地統計引擎與整合報表匯出**（commit `d17105f`）：
+  - `backend/core/analytics.py` 實作 `compute_analytics_stats()`（免 API Key，完整輸出 SDD §12.1 JSON Schema）。
+  - `backend/core/exporter.py` 新增 `render_analytics_xlsx`（4~5 工作表）、`render_analytics_html`（離線圖表報告）與 `render_analytics_md`。
+  - `backend/routers/extensions.py` 實作 `GET /api/analytics/stats` 與 `POST /api/analytics/export`；分頁 4 統計儀表板與分頁 1 跨分頁按鈕上線。
+  - 目前累積通過 `uv run ruff check .` 與 **`196 passed`** 自動化測試（含 `tests/test_v3_phase1.py`、`tests/test_v3_analytics.py`）。
+- [ ] **Phase 3 — 單篇脆文回應深度爬蟲**（`docs/SDD_v3.md` §11）：待接續開發。
+- [ ] **Phase 4 — 趨勢關鍵字 Top 10、非同步 LLM 爆文分析、打包與文件**（`docs/SDD_v3.md` §10、§12.4–12.5）：待接續開發。
 
 ---
 

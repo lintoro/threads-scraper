@@ -1,8 +1,9 @@
 # 專案交接手冊與異機開發指南 (PROJECT_HANDOVER.md)
 
-> **當前系統版本**：`v2.1.0`  
-> **最後更新時間**：2026-12-05  
+> **當前系統版本**：`v3.0.0-alpha`（Phase 1 & Phase 2 已完成；Phase 3 & Phase 4 待續）  
+> **最後更新時間**：2026-12-12  
 > **遠端倉庫**：`https://github.com/lintoro/threads-scraper`  
+> **設計規格文件**：`docs/SDD_v3.md`（v3.1 EGM 審查定稿版）  
 > **執行環境**：Windows 10/11、Python `>=3.11`（目前 `.venv` 為 3.13）+ `uv` + FastAPI + Playwright（調用本機 Chrome / Edge）  
 
 本文件定義 **Threads 帳號貼文匯出工具 (`threads-scraper`)** 之完整系統架構、異機/換機接續開發 SOP、Web / CLI 操作、API 契約、單檔打包規格與安全邊界。
@@ -34,7 +35,13 @@ uv sync
 uv run ruff check .
 uv run pytest -q
 ```
-預期結果：`All checks passed!` 與 `101 passed`。
+預期結果：`All checks passed!` 與 `196 passed`。
+
+### Step 3.5：異機接續開發 v3.0 Phase 3 & Phase 4 SOP
+1. 請先讀取 **`docs/SDD_v3.md` 第 10～13 章** 與 **`PROGRESS.md`** 掌握目前斷點（Phase 1 & 2 已完工並通過 `196` 項測試）。
+2. **省額度建議**：在另一台電腦接續開工時，**建議直接以單一對話依序實作（不開 `/swarm`）**，可省下約 75% 以上 Token 與額度消耗：
+   - **下一階段（Phase 3）**：實作 `backend/core/replies_scraper.py`、`exporter.py` 回應匯出、`backend/routers/extensions.py` `/api/replies/*`、分頁 3 前端樹狀檢視與 `tests/test_v3_replies.py`。
+   - **最終階段（Phase 4）**：實作 `backend/core/trends_scraper.py`、`analytics.py` 非同步 LLM 分析、`/api/trends/*` 與 `/api/analytics/llm/*`、分頁 2 與分頁 4 AI 面板、`tests/test_v3_trends_llm.py`，最後更新文件並執行 `uv run python build_exe.py` 重新打包單檔執行檔。
 
 ### Step 4：啟動 Web 儀表板並登入 Threads（每台新電腦僅需登入一次）
 1. 雙擊 `一鍵抓取Threads.bat`，或於終端機執行：
@@ -65,18 +72,29 @@ threads-scraper/
 ├── backend/
 │   ├── __init__.py
 │   ├── app.py                  # FastAPI 後端、本機三層安全中介層、API 路由與 TaskState
+│   ├── routers/
+│   │   ├── __init__.py
+│   │   └── extensions.py       # v3.0 擴充 API 路由（/api/analytics/* 等）
 │   └── core/
 │       ├── __init__.py
-│       ├── config.py           # 路徑解析 (RESOURCE_DIR / BASE_DIR)、瀏覽器偵測與帳號驗證
+│       ├── config.py           # 路徑解析 (RESOURCE_DIR / BASE_DIR)、瀏覽器偵測與帳號/網址/關鍵字驗證
 │       ├── scraper.py          # 非同步 async_playwright 爬蟲引擎與獨立互動登入
-│       └── exporter.py         # 原子寫檔、快取管理與 JSON / MD / HTML / CSV / XLSX 匯出器
+│       ├── analytics.py        # [v3.0 Phase 2] 免 API Key 本地統計引擎
+│       └── exporter.py         # 原子寫檔、多工作表 Excel / 離線圖表報告與五格式匯出器
+├── docs/
+│   └── SDD_v3.md               # v3.0 完整系統設計文件（含 Phase 3 & 4 規格）
 ├── static/
-│   └── index.html              # 零外部依賴單頁式前端儀表板（純 CSS + 原生 ES6 JS）
+│   ├── index.html              # 零外部依賴單頁式前端儀表板（4 分頁導覽）
+│   └── js/
+│       ├── charts.js           # [v3.0 Phase 1] 零 CDN 原生圖表引擎
+│       └── extensions.js       # [v3.0 Phase 2] 分頁切換與統計視覺化互動邏輯
 ├── tests/
 │   ├── conftest.py             # 隔離 DATA_DIR / BROWSER_PROFILE_DIR 與封鎖真實 Playwright
 │   ├── test_exporter_and_validation.py
 │   ├── test_scraper_parsing.py
-│   └── test_api.py
+│   ├── test_api.py
+│   ├── test_v3_phase1.py       # [v3.0 Phase 1] 驗證器、多工作表 xlsx、/static 路由測試
+│   └── test_v3_analytics.py    # [v3.0 Phase 2] 統計口徑、報表匯出與 API 測試
 ├── app.py                      # Web 服務與單檔執行檔入口（UTF-8、Proactor、單實例鎖）
 ├── build_exe.py                # PyInstaller 單檔打包腳本（產出 dist/ThreadsScraper.exe）
 ├── scrape_threads.py           # CLI 相容層（委派 backend.core.scraper）
