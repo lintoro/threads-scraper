@@ -48,6 +48,12 @@ _SPREADSHEET_HEADERS = (
 _XLSX_COL_WIDTHS = (10, 18, 24, 55, 10, 10, 10, 36, 36, 36, 45)
 _XLSX_NUMERIC_COLS = frozenset({4, 5, 6})  # 愛心數、留言數、轉發數 (0-based)
 _XLSX_HYPERLINK_COLS = {7, 8, 9}  # 貼文連結、回覆對象連結、引用貼文連結 (0-based)
+_WEEKDAY_LABELS = ("週一", "週二", "週三", "週四", "週五", "週六", "週日")
+_SOURCE_TYPE_LABELS = {
+    "account": "帳號貼文",
+    "trend": "趨勢關鍵字",
+    "replies": "單篇貼文回應",
+}
 _CSV_COLUMNS = (
     "category_label",
     "username",
@@ -518,7 +524,7 @@ def _col_letter(col_idx_1based: int) -> str:
 def _clean_xml_text(text: str) -> str:
     """移除 XML 1.0 不允許的控制字元並執行 XML 跳脫。"""
     cleaned = _XML_ILLEGAL_CTRL_RE.sub("", text)
-    return xml_escape(cleaned, {'"': "&quot;", "'": "&apos;"})
+    return xml_escape(cleaned, {'"': "&quot;"})
 
 
 def _build_xlsx_styles_xml() -> str:
@@ -943,3 +949,938 @@ def delete_account_cache(username: str) -> None:
     if not target_dir.exists():
         raise FileNotFoundError(f"找不到帳號 @{safe_user} 的快取資料")
     shutil.rmtree(target_dir)
+
+
+def _format_source_display(source_type: str, source_id: str) -> tuple[str, str]:
+    """回傳 (來源類型中文名稱, 格式化識別字串)。"""
+    type_label = _SOURCE_TYPE_LABELS.get(source_type, source_type or "未知來源")
+    if source_type == "account" and source_id and not source_id.startswith("@"):
+        return type_label, f"@{source_id}"
+    return type_label, source_id
+
+
+def render_analytics_xlsx(
+    stats: dict[str, Any],
+    llm_report_markdown: str | None = None,
+) -> bytes:
+    """將統計數據與選填 AI 報告匯出為 4~5 個工作表的標準 .xlsx 檔案。"""
+    source_type = str(stats.get("source_type") or "")
+    source_id = str(stats.get("source_id") or "")
+    type_label, display_id = _format_source_display(source_type, source_id)
+
+    overview = stats.get("overview") or {}
+    cc = stats.get("content_comparison") or {}
+    text_only = cc.get("text_only") or {}
+    with_media = cc.get("with_media") or {}
+    single_post = cc.get("single_post") or {}
+    thread_chain = cc.get("thread_chain") or {}
+
+    overview_rows: list[list[Any]] = [
+        ["來源資訊", "資料來源類型", type_label, ""],
+        ["來源資訊", "資料來源識別", display_id, ""],
+        ["核心總覽", "總貼文數", overview.get("total_posts", 0), ""],
+        ["核心總覽", "總愛心數", overview.get("total_likes", 0), ""],
+        ["核心總覽", "總留言數", overview.get("total_replies", 0), ""],
+        ["核心總覽", "總轉發數", overview.get("total_reposts", 0), ""],
+        ["核心總覽", "平均互動分", overview.get("avg_engagement", 0.0), ""],
+        ["核心總覽", "互動分中位數", overview.get("median_engagement", 0.0), ""],
+        [
+            "媒體特徵對比",
+            "純文字貼文",
+            text_only.get("count", 0),
+            text_only.get("avg_engagement", 0.0),
+        ],
+        [
+            "媒體特徵對比",
+            "含圖影媒體",
+            with_media.get("count", 0),
+            with_media.get("avg_engagement", 0.0),
+        ],
+        [
+            "串文結構對比",
+            "單篇獨立貼文",
+            single_post.get("count", 0),
+            single_post.get("avg_engagement", 0.0),
+        ],
+        [
+            "串文結構對比",
+            "長串文（多段合併）",
+            thread_chain.get("count", 0),
+            thread_chain.get("avg_engagement", 0.0),
+        ],
+    ]
+    for bucket in stats.get("word_length_buckets") or []:
+        overview_rows.append(
+            [
+                "篇幅字數分桶",
+                bucket.get("label") or "",
+                bucket.get("count", 0),
+                bucket.get("avg_engagement", 0.0),
+            ]
+        )
+    for cat in stats.get("category_breakdown") or []:
+        overview_rows.append(
+            [
+                "分類佔比",
+                cat.get("label") or cat.get("category") or "",
+                cat.get("count", 0),
+                "",
+            ]
+        )
+
+    top_post_rows: list[list[Any]] = []
+    for rank, post in enumerate(stats.get("top_posts") or [], start=1):
+        top_post_rows.append(
+            [
+                rank,
+                post.get("username") or "",
+                post.get("engagement_score", 0),
+                post.get("likes", 0),
+                post.get("replies", 0),
+                post.get("reposts", 0),
+                post.get("text_preview") or "",
+                post.get("url") or "",
+            ]
+        )
+
+    heatmap_count = stats.get("heatmap_7x24") or []
+    heatmap_avg = stats.get("heatmap_avg_7x24") or []
+    heatmap_headers = ("星期 / 指標", *(f"{h:02d}:00" for h in range(24)))
+    heatmap_rows: list[list[Any]] = []
+    for d_idx, day_name in enumerate(_WEEKDAY_LABELS):
+        row_counts = (
+            list(heatmap_count[d_idx])[:24]
+            if d_idx < len(heatmap_count) and isinstance(heatmap_count[d_idx], list)
+            else [0] * 24
+        )
+        if len(row_counts) < 24:
+            row_counts.extend([0] * (24 - len(row_counts)))
+        heatmap_rows.append([f"{day_name}（發文篇數）", *row_counts])
+
+    for d_idx, day_name in enumerate(_WEEKDAY_LABELS):
+        row_avgs = (
+            list(heatmap_avg[d_idx])[:24]
+            if d_idx < len(heatmap_avg) and isinstance(heatmap_avg[d_idx], list)
+            else [0.0] * 24
+        )
+        if len(row_avgs) < 24:
+            row_avgs.extend([0.0] * (24 - len(row_avgs)))
+        heatmap_rows.append([f"{day_name}（平均互動）", *row_avgs])
+
+    keyword_rows: list[list[Any]] = []
+    for rank, kw in enumerate(stats.get("top_keywords") or [], start=1):
+        keyword_rows.append(
+            [
+                rank,
+                kw.get("word") or "",
+                kw.get("count", 0),
+                kw.get("avg_engagement", 0.0),
+            ]
+        )
+
+    sheets: list[dict[str, Any]] = [
+        {
+            "name": "統計總覽與特徵對比",
+            "headers": ("分類", "指標項目", "數值 / 篇數", "平均互動分"),
+            "col_widths": (18, 26, 18, 16),
+            "numeric_cols": {2, 3},
+            "hyperlink_cols": set(),
+            "rows": overview_rows,
+        },
+        {
+            "name": "爆文排行榜Top10",
+            "headers": (
+                "排名",
+                "作者",
+                "互動總分",
+                "愛心數",
+                "留言數",
+                "轉發數",
+                "貼文摘要",
+                "貼文連結",
+            ),
+            "col_widths": (8, 18, 12, 10, 10, 10, 52, 38),
+            "numeric_cols": {0, 2, 3, 4, 5},
+            "hyperlink_cols": {7},
+            "rows": top_post_rows,
+        },
+        {
+            "name": "時段分布(7x24)",
+            "headers": heatmap_headers,
+            "col_widths": (20, *([8] * 24)),
+            "numeric_cols": set(range(1, 25)),
+            "hyperlink_cols": set(),
+            "rows": heatmap_rows,
+        },
+        {
+            "name": "高頻詞彙Top20",
+            "headers": ("排名", "關鍵詞彙", "出現次數", "平均互動分"),
+            "col_widths": (8, 26, 12, 14),
+            "numeric_cols": {0, 2, 3},
+            "hyperlink_cols": set(),
+            "rows": keyword_rows,
+        },
+    ]
+
+    cleaned_llm = (llm_report_markdown or "").strip()
+    if cleaned_llm:
+        ai_rows = [
+            [line_idx, line]
+            for line_idx, line in enumerate(cleaned_llm.splitlines(), start=1)
+        ]
+        sheets.append(
+            {
+                "name": "AI洞察報告",
+                "headers": ("行號", "AI 洞察分析內容"),
+                "col_widths": (10, 92),
+                "numeric_cols": {0},
+                "hyperlink_cols": set(),
+                "rows": ai_rows,
+            }
+        )
+
+    return _build_workbook_xlsx(sheets)
+
+
+def _md_cell(val: Any) -> str:
+    """清理 Markdown 表格儲存格文字，跳脫直線符號與換行。"""
+    text = "" if val is None else str(val)
+    return " ".join(text.split()).replace("|", "\\|")
+
+
+def render_analytics_md(
+    stats: dict[str, Any],
+    llm_report_markdown: str | None = None,
+) -> str:
+    """將統計數據與選填 AI 洞察報告輸出為結構化 Markdown 報表。"""
+    source_type = str(stats.get("source_type") or "")
+    source_id = str(stats.get("source_id") or "")
+    type_label, display_id = _format_source_display(source_type, source_id)
+    exported_at = datetime.now(tz=TAIPEI_TZ).isoformat()
+
+    overview = stats.get("overview") or {}
+    cc = stats.get("content_comparison") or {}
+    text_only = cc.get("text_only") or {}
+    with_media = cc.get("with_media") or {}
+    single_post = cc.get("single_post") or {}
+    thread_chain = cc.get("thread_chain") or {}
+
+    lines: list[str] = [
+        f"# Threads 數據統計與洞察報告：{display_id}",
+        "",
+        f"- **資料來源類型**：{type_label} (`{source_type}`)",
+        f"- **資料來源識別**：{display_id}",
+        f"- **報表產出時間**：{exported_at}",
+        "",
+        "---",
+        "",
+        "## 一、核心互動總覽",
+        "",
+        "| 指標項目 | 數值 |",
+        "| :--- | ---: |",
+        f"| 總貼文數 | {overview.get('total_posts', 0)} |",
+        f"| 總愛心數 | {overview.get('total_likes', 0)} |",
+        f"| 總留言數 | {overview.get('total_replies', 0)} |",
+        f"| 總轉發數 | {overview.get('total_reposts', 0)} |",
+        f"| 平均互動分 | {overview.get('avg_engagement', 0.0)} |",
+        f"| 互動分中位數 | {overview.get('median_engagement', 0.0)} |",
+        "",
+        "## 二、內容特徵與篇幅對比",
+        "",
+        "| 對比維度 | 項目 | 篇數 | 平均互動分 |",
+        "| :--- | :--- | ---: | ---: |",
+        f"| 媒體型態 | 純文字貼文 | {text_only.get('count', 0)} | {text_only.get('avg_engagement', 0.0)} |",
+        f"| 媒體型態 | 含圖影媒體 | {with_media.get('count', 0)} | {with_media.get('avg_engagement', 0.0)} |",
+        f"| 串文結構 | 單篇獨立貼文 | {single_post.get('count', 0)} | {single_post.get('avg_engagement', 0.0)} |",
+        f"| 串文結構 | 長串文（多段合併） | {thread_chain.get('count', 0)} | {thread_chain.get('avg_engagement', 0.0)} |",
+    ]
+
+    for bucket in stats.get("word_length_buckets") or []:
+        lines.append(
+            f"| 篇幅分桶 | {_md_cell(bucket.get('label'))} | "
+            f"{bucket.get('count', 0)} | {bucket.get('avg_engagement', 0.0)} |"
+        )
+    lines.append("")
+
+    categories = stats.get("category_breakdown") or []
+    if categories:
+        lines.extend(
+            [
+                "### 分類佔比",
+                "",
+                "| 分類 | 篇數 |",
+                "| :--- | ---: |",
+            ]
+        )
+        for cat in categories:
+            lines.append(
+                f"| {_md_cell(cat.get('label') or cat.get('category'))} | {cat.get('count', 0)} |"
+            )
+        lines.append("")
+
+    lines.extend(["## 三、爆文排行榜 Top 10", ""])
+    top_posts = stats.get("top_posts") or []
+    if not top_posts:
+        lines.extend(["*(暫無貼文資料)*", ""])
+    else:
+        lines.extend(
+            [
+                "| 排名 | 作者 | 互動總分 | 愛心 | 留言 | 轉發 | 內容摘要 | 連結 |",
+                "| ---: | :--- | ---: | ---: | ---: | ---: | :--- | :--- |",
+            ]
+        )
+        for rank, post in enumerate(top_posts, start=1):
+            url = str(post.get("url") or "").strip()
+            link_md = f"[查看]({url})" if url.startswith(("http://", "https://")) else "-"
+            author = _md_cell(post.get("username") or "-")
+            preview = _md_cell(post.get("text_preview") or "(無文字內容)")
+            lines.append(
+                f"| {rank} | @{author} | {post.get('engagement_score', 0)} | "
+                f"{post.get('likes', 0)} | {post.get('replies', 0)} | {post.get('reposts', 0)} | "
+                f"{preview} | {link_md} |"
+            )
+        lines.append("")
+
+    lines.extend(["## 四、高頻詞彙 Top 20", ""])
+    top_keywords = stats.get("top_keywords") or []
+    if not top_keywords:
+        lines.extend(["*(暫無高頻詞彙資料)*", ""])
+    else:
+        lines.extend(
+            [
+                "| 排名 | 詞彙 | 出現次數 | 平均互動分 |",
+                "| ---: | :--- | ---: | ---: |",
+            ]
+        )
+        for rank, kw in enumerate(top_keywords, start=1):
+            lines.append(
+                f"| {rank} | {_md_cell(kw.get('word'))} | "
+                f"{kw.get('count', 0)} | {kw.get('avg_engagement', 0.0)} |"
+            )
+        lines.append("")
+
+    cleaned_llm = (llm_report_markdown or "").strip()
+    if cleaned_llm:
+        lines.extend(
+            [
+                "---",
+                "",
+                "## 五、AI 洞察分析報告",
+                "",
+                cleaned_llm,
+                "",
+            ]
+        )
+
+    return "\n".join(lines)
+
+
+def _load_embedded_charts_js() -> str:
+    """讀取本機 static/js/charts.js 供離線 HTML 洞察報告單檔內嵌。"""
+    charts_path = config.RESOURCE_DIR / "static" / "js" / "charts.js"
+    try:
+        return charts_path.read_text(encoding="utf-8").replace("</", "<\\/")
+    except OSError:
+        return "window.ThreadsCharts = window.ThreadsCharts || {};"
+
+
+def _safe_script_json(obj: Any) -> str:
+    """將物件序列化為安全內嵌於 HTML <script> 的 JSON，跳脫 </、<、> 與行分隔字元。"""
+    return (
+        json.dumps(obj, ensure_ascii=False)
+        .replace("</", "<\\/")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def render_analytics_html(
+    stats: dict[str, Any],
+    llm_report_markdown: str | None = None,
+) -> str:
+    """輸出含互動圖表與純 DOM 白名單 AI 報告的單檔離線 HTML 洞察報表（零外部 CDN、零動態 HTML 注入）。"""
+    source_type = str(stats.get("source_type") or "")
+    source_id = str(stats.get("source_id") or "")
+    type_label, display_id = _format_source_display(source_type, source_id)
+    safe_title_id = html.escape(display_id)
+    safe_type_label = html.escape(type_label)
+    exported_at = html.escape(datetime.now(tz=TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S (UTC+8)"))
+
+    stats_json = _safe_script_json(stats)
+    llm_json = _safe_script_json((llm_report_markdown or "").strip())
+    charts_js = _load_embedded_charts_js()
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{safe_title_id} - Threads 數據視覺化與洞察報告</title>
+  <style>
+    :root {{
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --radius: 12px;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }}
+    .container {{ max-width: 1120px; margin: 0 auto; padding: 24px 16px 56px; }}
+    .report-header {{
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 24px;
+      box-shadow: var(--shadow);
+      margin-bottom: 16px;
+    }}
+    .report-header h1 {{ margin: 0 0 6px; font-size: 22px; }}
+    .report-meta {{ display: flex; flex-wrap: wrap; gap: 16px; font-size: 13px; color: var(--muted); }}
+    .kpi-grid {{
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 16px;
+    }}
+    .kpi-card {{
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      box-shadow: var(--shadow);
+    }}
+    .kpi-card .k-label {{ font-size: 12px; color: var(--muted); }}
+    .kpi-card .k-val {{ font-size: 20px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }}
+    .chart-grid {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }}
+    .chart-card {{
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      box-shadow: var(--shadow);
+      min-width: 0;
+    }}
+    .chart-card-full {{ grid-column: 1 / -1; }}
+    .chart-card-head {{ display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }}
+    .chart-card-title {{ margin: 0; font-size: 15px; font-weight: 700; }}
+    .chart-card-sub {{ font-size: 12px; color: var(--muted); }}
+    .empty-state {{ text-align: center; padding: 24px 14px; color: var(--muted); background: #f8fafc; border: 1px dashed var(--border); border-radius: 10px; font-size: 13px; }}
+    .btn {{ display: inline-flex; align-items: center; justify-content: center; padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px; background: #fff; color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer; }}
+    .btn-primary {{ background: var(--accent); border-color: var(--accent); color: #fff; }}
+    .bar-list {{ display: flex; flex-direction: column; gap: 10px; }}
+    .bar-row {{ display: flex; flex-direction: column; gap: 4px; }}
+    .bar-meta {{ display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13px; }}
+    .bar-title-wrap {{ display: flex; align-items: baseline; gap: 6px; min-width: 0; flex-wrap: wrap; }}
+    .bar-label {{ font-weight: 600; color: var(--text); word-break: break-word; }}
+    .bar-sub {{ font-size: 12px; color: var(--muted); }}
+    .bar-val {{ font-weight: 700; color: var(--accent); white-space: nowrap; font-variant-numeric: tabular-nums; }}
+    .bar-track {{ height: 9px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }}
+    .bar-fill {{ height: 100%; width: 0%; background: var(--accent); border-radius: 999px; }}
+    .canvas-chart-wrap {{ position: relative; width: 100%; min-height: 160px; }}
+    .chart-canvas {{ display: block; width: 100%; }}
+    .chart-tooltip {{ position: absolute; pointer-events: none; background: rgba(15, 23, 42, 0.92); color: #f8fafc; padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 1.45; z-index: 20; white-space: nowrap; }}
+    .chart-tooltip-title {{ font-weight: 700; color: #93c5fd; margin-bottom: 1px; }}
+    .chart-tooltip-val {{ font-weight: 600; font-variant-numeric: tabular-nums; }}
+    .chart-tooltip-hint {{ font-size: 11px; color: #cbd5e1; margin-top: 2px; }}
+    .donut-wrap {{ display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 18px; }}
+    .donut-svg {{ width: 176px; height: 176px; flex-shrink: 0; }}
+    .donut-legend {{ flex: 1 1 180px; display: flex; flex-direction: column; gap: 7px; min-width: 0; }}
+    .donut-legend-item {{ display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; padding: 4px 8px; border-radius: 7px; background: #f8fafc; }}
+    .donut-legend-left {{ display: flex; align-items: center; gap: 8px; min-width: 0; }}
+    .donut-swatch {{ width: 11px; height: 11px; border-radius: 3px; flex-shrink: 0; }}
+    .donut-legend-label {{ font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+    .donut-legend-val {{ color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }}
+    .heatmap-wrap {{ display: flex; flex-direction: column; gap: 10px; }}
+    .heatmap-controls {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }}
+    .heatmap-hint {{ font-size: 12px; color: var(--muted); }}
+    .heatmap-mode-group {{ display: inline-flex; gap: 6px; }}
+    .heatmap-scroll {{ overflow-x: auto; padding-bottom: 4px; }}
+    .heatmap-grid {{ display: grid; grid-template-columns: 46px repeat(24, minmax(20px, 1fr)); gap: 3px; min-width: 560px; align-items: center; }}
+    .heatmap-corner, .heatmap-hour {{ font-size: 11px; color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }}
+    .heatmap-day {{ font-size: 12px; font-weight: 600; color: var(--muted); padding-right: 6px; text-align: right; white-space: nowrap; }}
+    .heatmap-cell {{ height: 22px; border-radius: 4px; background: #f1f5f9; border: 1px solid rgba(226, 232, 240, 0.8); }}
+    .top-list {{ display: flex; flex-direction: column; gap: 10px; }}
+    .top-item {{ border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: #f8fafc; }}
+    .top-item-head {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; color: var(--muted); margin-bottom: 6px; }}
+    .top-item-head a {{ color: var(--accent); text-decoration: none; font-weight: 600; }}
+    .top-item-head a:hover {{ text-decoration: underline; }}
+    .top-rank {{ display: inline-block; padding: 2px 8px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); font-weight: 700; font-size: 12px; margin-right: 6px; }}
+    .top-text {{ font-size: 14px; color: var(--text); word-break: break-word; margin-bottom: 6px; }}
+    .top-metrics {{ display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); }}
+    .md-body h2, .md-body h3, .md-body h4 {{ margin: 16px 0 8px; color: var(--text); }}
+    .md-body p {{ margin: 8px 0; }}
+    .md-body ul, .md-body ol {{ margin: 8px 0; padding-left: 22px; }}
+    .md-body blockquote {{ margin: 10px 0; padding: 8px 14px; border-left: 4px solid var(--accent); background: #f8fafc; color: var(--muted); }}
+    .md-body pre {{ background: #0f172a; color: #f8fafc; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 13px; }}
+    .md-body code {{ background: #f1f5f9; padding: 1px 5px; border-radius: 4px; font-size: 0.92em; }}
+    .md-body pre code {{ background: transparent; padding: 0; }}
+    .md-body table {{ width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 13px; }}
+    .md-body th, .md-body td {{ border: 1px solid var(--border); padding: 7px 10px; text-align: left; }}
+    .md-body th {{ background: #f8fafc; font-weight: 700; }}
+    .md-body a {{ color: var(--accent); text-decoration: none; }}
+    .md-body a:hover {{ text-decoration: underline; }}
+    .hidden {{ display: none !important; }}
+    @media (max-width: 900px) {{
+      .chart-grid {{ grid-template-columns: 1fr; }}
+      .kpi-grid {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }}
+    }}
+    @media (max-width: 560px) {{
+      .kpi-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+    }}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="report-header">
+      <h1>Threads 數據視覺化與洞察報告：{safe_title_id}</h1>
+      <div class="report-meta">
+        <span>來源類型：{safe_type_label}</span>
+        <span>產出時間：{exported_at}</span>
+        <span>離線安全模式（零外部依賴）</span>
+      </div>
+    </header>
+
+    <section id="kpi-container" class="kpi-grid" aria-label="核心統計指標"></section>
+
+    <div class="chart-grid">
+      <section class="chart-card">
+        <div class="chart-card-head">
+          <h2 class="chart-card-title">時間發文與互動趨勢</h2>
+          <span class="chart-card-sub">依台灣時區日期統計</span>
+        </div>
+        <div id="chart-timeline"></div>
+      </section>
+
+      <section class="chart-card">
+        <div class="chart-card-head">
+          <h2 class="chart-card-title">字數 vs 互動分布散點圖</h2>
+          <span class="chart-card-sub">點擊資料點可開啟原貼文</span>
+        </div>
+        <div id="chart-scatter"></div>
+      </section>
+
+      <section class="chart-card chart-card-full">
+        <div class="chart-card-head">
+          <h2 class="chart-card-title">24×7 發佈時段熱力矩陣</h2>
+          <span class="chart-card-sub">支援切換發文篇數與平均互動分</span>
+        </div>
+        <div id="chart-heatmap"></div>
+      </section>
+
+      <section class="chart-card">
+        <div class="chart-card-head">
+          <h2 class="chart-card-title">分類佔比分布</h2>
+          <span class="chart-card-sub">各貼文分類數量比例</span>
+        </div>
+        <div id="chart-donut"></div>
+      </section>
+
+      <section class="chart-card">
+        <div class="chart-card-head">
+          <h2 class="chart-card-title">內容特徵與篇幅平均互動對比</h2>
+          <span class="chart-card-sub">比較媒體、串文結構與字數區間</span>
+        </div>
+        <div id="chart-comparison"></div>
+      </section>
+
+      <section class="chart-card chart-card-full">
+        <div class="chart-card-head">
+          <h2 class="chart-card-title">高頻詞彙 Top 20</h2>
+          <span class="chart-card-sub">依出現次數排序並標示平均互動分</span>
+        </div>
+        <div id="chart-keywords"></div>
+      </section>
+
+      <section class="chart-card chart-card-full">
+        <div class="chart-card-head">
+          <h2 class="chart-card-title">爆文排行榜 Top 10</h2>
+          <span class="chart-card-sub">互動分 = 愛心 + 留言×3 + 轉發×2</span>
+        </div>
+        <div id="top-posts-container"></div>
+      </section>
+
+      <section id="ai-report-card" class="chart-card chart-card-full hidden">
+        <div class="chart-card-head">
+          <h2 class="chart-card-title">AI 洞察分析報告</h2>
+          <span class="chart-card-sub">純 DOM 白名單安全渲染</span>
+        </div>
+        <div id="ai-report-body" class="md-body"></div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+{charts_js}
+  </script>
+  <script>
+    (() => {{
+      "use strict";
+      const STATS = {stats_json};
+      const LLM_MARKDOWN = {llm_json};
+
+      function safeHttpUrl(raw) {{
+        if (typeof raw !== "string" || !raw.trim()) return null;
+        try {{
+          const parsed = new URL(raw.trim());
+          return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : null;
+        }} catch (_) {{
+          return null;
+        }}
+      }}
+
+      function fmtNum(val) {{
+        const n = Number(val);
+        if (!Number.isFinite(n)) return "0";
+        if (Number.isInteger(n)) return n.toLocaleString();
+        return n.toLocaleString(undefined, {{ minimumFractionDigits: 0, maximumFractionDigits: 2 }});
+      }}
+
+      function renderKpis() {{
+        const wrap = document.getElementById("kpi-container");
+        if (!wrap) return;
+        const ov = STATS.overview || {{}};
+        const items = [
+          ["總貼文數", ov.total_posts ?? 0],
+          ["總愛心數", ov.total_likes ?? 0],
+          ["總留言數", ov.total_replies ?? 0],
+          ["總轉發數", ov.total_reposts ?? 0],
+          ["平均互動分", ov.avg_engagement ?? 0],
+          ["互動分中位數", ov.median_engagement ?? 0]
+        ];
+        const frag = document.createDocumentFragment();
+        for (const [label, value] of items) {{
+          const card = document.createElement("div");
+          card.className = "kpi-card";
+          const lblEl = document.createElement("div");
+          lblEl.className = "k-label";
+          lblEl.textContent = label;
+          const valEl = document.createElement("div");
+          valEl.className = "k-val";
+          valEl.textContent = fmtNum(value);
+          card.append(lblEl, valEl);
+          frag.appendChild(card);
+        }}
+        wrap.replaceChildren(frag);
+      }}
+
+      function renderCharts() {{
+        const charts = window.ThreadsCharts;
+        if (!charts) return;
+
+        charts.lineChart(document.getElementById("chart-timeline"), STATS.timeline || [], {{
+          xKey: "date",
+          yKey: "post_count",
+          label: "每日發文數"
+        }});
+
+        charts.scatterChart(document.getElementById("chart-scatter"), STATS.scatter_points || [], {{
+          xKey: "char_len",
+          yKey: "engagement",
+          urlKey: "url"
+        }});
+
+        charts.heatmap7x24(
+          document.getElementById("chart-heatmap"),
+          STATS.heatmap_7x24 || [],
+          STATS.heatmap_avg_7x24 || [],
+          "count"
+        );
+
+        charts.donutChart(document.getElementById("chart-donut"), STATS.category_breakdown || []);
+
+        const cc = STATS.content_comparison || {{}};
+        const compItems = [
+          {{
+            label: "純文字貼文",
+            avg_engagement: (cc.text_only && cc.text_only.avg_engagement) || 0,
+            sub: `(${{fmtNum(cc.text_only && cc.text_only.count)}} 篇)`
+          }},
+          {{
+            label: "含圖影媒體",
+            avg_engagement: (cc.with_media && cc.with_media.avg_engagement) || 0,
+            sub: `(${{fmtNum(cc.with_media && cc.with_media.count)}} 篇)`
+          }},
+          {{
+            label: "單篇獨立貼文",
+            avg_engagement: (cc.single_post && cc.single_post.avg_engagement) || 0,
+            sub: `(${{fmtNum(cc.single_post && cc.single_post.count)}} 篇)`
+          }},
+          {{
+            label: "長串文（多段合併）",
+            avg_engagement: (cc.thread_chain && cc.thread_chain.avg_engagement) || 0,
+            sub: `(${{fmtNum(cc.thread_chain && cc.thread_chain.count)}} 篇)`
+          }}
+        ];
+        for (const b of (STATS.word_length_buckets || [])) {{
+          compItems.push({{
+            label: `篇幅 ${{b.label || ""}}`,
+            avg_engagement: b.avg_engagement || 0,
+            sub: `(${{fmtNum(b.count)}} 篇)`
+          }});
+        }}
+        charts.barList(document.getElementById("chart-comparison"), compItems, {{
+          labelKey: "label",
+          valueKey: "avg_engagement",
+          subKey: "sub",
+          unit: "分"
+        }});
+
+        const kwItems = (STATS.top_keywords || []).map((k) => ({{
+          word: k.word || "-",
+          count: k.count || 0,
+          sub: `平均互動 ${{fmtNum(k.avg_engagement || 0)}}`
+        }}));
+        charts.barList(document.getElementById("chart-keywords"), kwItems, {{
+          labelKey: "word",
+          valueKey: "count",
+          subKey: "sub",
+          unit: "次"
+        }});
+      }}
+
+      function renderTopPosts() {{
+        const container = document.getElementById("top-posts-container");
+        if (!container) return;
+        const posts = Array.isArray(STATS.top_posts) ? STATS.top_posts : [];
+        if (posts.length === 0) {{
+          const empty = document.createElement("div");
+          empty.className = "empty-state";
+          empty.textContent = "暫無爆文排行資料。";
+          container.replaceChildren(empty);
+          return;
+        }}
+        const list = document.createElement("div");
+        list.className = "top-list";
+        posts.forEach((p, idx) => {{
+          const item = document.createElement("article");
+          item.className = "top-item";
+
+          const head = document.createElement("div");
+          head.className = "top-item-head";
+
+          const left = document.createElement("div");
+          const rankBadge = document.createElement("span");
+          rankBadge.className = "top-rank";
+          rankBadge.textContent = `#${{idx + 1}}`;
+          left.appendChild(rankBadge);
+          left.appendChild(document.createTextNode(`@${{p.username || "-"}}`));
+          head.appendChild(left);
+
+          const safeUrl = safeHttpUrl(p.url);
+          if (safeUrl) {{
+            const link = document.createElement("a");
+            link.href = safeUrl;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = "查看原貼文 ↗";
+            head.appendChild(link);
+          }}
+
+          const body = document.createElement("div");
+          body.className = "top-text";
+          body.textContent = p.text_preview || "(無文字內容)";
+
+          const metrics = document.createElement("div");
+          metrics.className = "top-metrics";
+          for (const txt of [
+            `互動總分：${{fmtNum(p.engagement_score)}}`,
+            `愛心：${{fmtNum(p.likes)}}`,
+            `留言：${{fmtNum(p.replies)}}`,
+            `轉發：${{fmtNum(p.reposts)}}`
+          ]) {{
+            const sp = document.createElement("span");
+            sp.textContent = txt;
+            metrics.appendChild(sp);
+          }}
+
+          item.append(head, body, metrics);
+          list.appendChild(item);
+        }});
+        container.replaceChildren(list);
+      }}
+
+      function appendInlineMarkdown(parent, text) {{
+        const pattern = /\\*\\*([^*]+)\\*\\*|`([^`]+)`|\\[([^\\]]+)\\]\\(([^)]+)\\)/g;
+        let lastIndex = 0;
+        let match;
+        while ((match = pattern.exec(text)) !== null) {{
+          if (match.index > lastIndex) {{
+            parent.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+          }}
+          if (match[1] !== undefined) {{
+            const strong = document.createElement("strong");
+            strong.textContent = match[1];
+            parent.appendChild(strong);
+          }} else if (match[2] !== undefined) {{
+            const code = document.createElement("code");
+            code.textContent = match[2];
+            parent.appendChild(code);
+          }} else if (match[3] !== undefined && match[4] !== undefined) {{
+            const safeHref = safeHttpUrl(match[4]);
+            if (safeHref) {{
+              const a = document.createElement("a");
+              a.href = safeHref;
+              a.target = "_blank";
+              a.rel = "noopener noreferrer";
+              a.textContent = match[3];
+              parent.appendChild(a);
+            }} else {{
+              parent.appendChild(document.createTextNode(match[0]));
+            }}
+          }}
+          lastIndex = pattern.lastIndex;
+        }}
+        if (lastIndex < text.length) {{
+          parent.appendChild(document.createTextNode(text.slice(lastIndex)));
+        }}
+      }}
+
+      function renderSafeMarkdown(container, markdownText) {{
+        const frag = document.createDocumentFragment();
+        const lines = String(markdownText || "").replace(/\\r\\n/g, "\\n").split("\\n");
+        let idx = 0;
+
+        while (idx < lines.length) {{
+          const rawLine = lines[idx];
+          const trimmed = rawLine.trim();
+
+          if (!trimmed) {{
+            idx += 1;
+            continue;
+          }}
+
+          if (trimmed.startsWith("```")) {{
+            const codeLines = [];
+            idx += 1;
+            while (idx < lines.length && !lines[idx].trim().startsWith("```")) {{
+              codeLines.push(lines[idx]);
+              idx += 1;
+            }}
+            if (idx < lines.length) idx += 1;
+            const pre = document.createElement("pre");
+            const code = document.createElement("code");
+            code.textContent = codeLines.join("\\n");
+            pre.appendChild(code);
+            frag.appendChild(pre);
+            continue;
+          }}
+
+          const headingMatch = /^(#{{1,4}})\\s+(.+)$/.exec(trimmed);
+          if (headingMatch) {{
+            const level = Math.min(4, Math.max(2, headingMatch[1].length + 1));
+            const hEl = document.createElement(`h${{level}}`);
+            appendInlineMarkdown(hEl, headingMatch[2]);
+            frag.appendChild(hEl);
+            idx += 1;
+            continue;
+          }}
+
+          if (trimmed.startsWith("|") && trimmed.endsWith("|")) {{
+            const tableLines = [];
+            while (idx < lines.length && lines[idx].trim().startsWith("|")) {{
+              tableLines.push(lines[idx].trim());
+              idx += 1;
+            }}
+            const parsedRows = tableLines
+              .filter((l) => !/^\\|[\\s:\\-|]+\\|$/.test(l))
+              .map((l) => l.replace(/^\\||\\|$/g, "").split("|").map((c) => c.trim()));
+            if (parsedRows.length > 0) {{
+              const table = document.createElement("table");
+              const thead = document.createElement("thead");
+              const trHead = document.createElement("tr");
+              for (const cellText of parsedRows[0]) {{
+                const th = document.createElement("th");
+                appendInlineMarkdown(th, cellText);
+                trHead.appendChild(th);
+              }}
+              thead.appendChild(trHead);
+              table.appendChild(thead);
+              if (parsedRows.length > 1) {{
+                const tbody = document.createElement("tbody");
+                for (const rowCells of parsedRows.slice(1)) {{
+                  const tr = document.createElement("tr");
+                  for (const cellText of rowCells) {{
+                    const td = document.createElement("td");
+                    appendInlineMarkdown(td, cellText);
+                    tr.appendChild(td);
+                  }}
+                  tbody.appendChild(tr);
+                }}
+                table.appendChild(tbody);
+              }}
+              frag.appendChild(table);
+            }}
+            continue;
+          }}
+
+          if (/^[-*+]\\s+/.test(trimmed)) {{
+            const ul = document.createElement("ul");
+            while (idx < lines.length && /^[-*+]\\s+/.test(lines[idx].trim())) {{
+              const li = document.createElement("li");
+              appendInlineMarkdown(li, lines[idx].trim().replace(/^[-*+]\\s+/, ""));
+              ul.appendChild(li);
+              idx += 1;
+            }}
+            frag.appendChild(ul);
+            continue;
+          }}
+
+          if (/^\\d+\\.\\s+/.test(trimmed)) {{
+            const ol = document.createElement("ol");
+            while (idx < lines.length && /^\\d+\\.\\s+/.test(lines[idx].trim())) {{
+              const li = document.createElement("li");
+              appendInlineMarkdown(li, lines[idx].trim().replace(/^\\d+\\.\\s+/, ""));
+              ol.appendChild(li);
+              idx += 1;
+            }}
+            frag.appendChild(ol);
+            continue;
+          }}
+
+          if (trimmed.startsWith(">")) {{
+            const bq = document.createElement("blockquote");
+            appendInlineMarkdown(bq, trimmed.replace(/^>\\s?/, ""));
+            frag.appendChild(bq);
+            idx += 1;
+            continue;
+          }}
+
+          const p = document.createElement("p");
+          appendInlineMarkdown(p, trimmed);
+          frag.appendChild(p);
+          idx += 1;
+        }}
+
+        container.replaceChildren(frag);
+      }}
+
+      renderKpis();
+      renderCharts();
+      renderTopPosts();
+
+      if (LLM_MARKDOWN && LLM_MARKDOWN.trim()) {{
+        const card = document.getElementById("ai-report-card");
+        const body = document.getElementById("ai-report-body");
+        if (card && body) {{
+          renderSafeMarkdown(body, LLM_MARKDOWN);
+          card.classList.remove("hidden");
+        }}
+      }}
+    }})();
+  </script>
+</body>
+</html>
+"""

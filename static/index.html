@@ -101,7 +101,9 @@
     .extra-links { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
     .media-link { display: inline-block; font-size: 13px; padding: 4px 10px; background: var(--accent-soft); color: var(--accent); border-radius: 6px; text-decoration: none; }
     .media-link:hover { text-decoration: underline; }
-    .post-stats { display: flex; gap: 16px; font-size: 13px; color: var(--muted); border-top: 1px solid var(--border); padding-top: 9px; }
+    .post-stats { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 13px; color: var(--muted); border-top: 1px solid var(--border); padding-top: 9px; }
+    .post-stats-metrics { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
+    .post-stats-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
     .pagination { display: flex; justify-content: center; align-items: center; gap: 12px; margin-top: 16px; }
     .empty-state { text-align: center; padding: 28px 16px; color: var(--muted); background: #f8fafc; border: 1px dashed var(--border); border-radius: 10px; }
     mark { background: #fef08a; color: #0f172a; padding: 0 2px; border-radius: 3px; }
@@ -150,9 +152,26 @@
     .heatmap-day { font-size: 12px; font-weight: 600; color: var(--muted); padding-right: 6px; text-align: right; white-space: nowrap; }
     .heatmap-cell { height: 22px; border-radius: 4px; background: #f1f5f9; border: 1px solid rgba(226, 232, 240, 0.8); transition: transform 0.1s ease; cursor: default; }
     .heatmap-cell:hover { transform: scale(1.12); border-color: var(--accent); z-index: 2; }
+    .analytics-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 14px; }
+    .analytics-field { display: flex; flex-direction: column; gap: 4px; min-width: 180px; }
+    .analytics-field-grow { flex: 1 1 240px; }
+    .analytics-field label { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+    .analytics-kpi-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+    .kpi-card .k-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .keywords-chart-body .bar-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 24px; }
+    .top-posts-list { display: flex; flex-direction: column; gap: 10px; }
+    .top-post-item { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: #f8fafc; display: flex; flex-direction: column; gap: 7px; }
+    .top-post-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; }
+    .top-post-left { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .top-post-rank { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: 22px; padding: 0 7px; border-radius: 6px; background: var(--accent); color: #ffffff; font-size: 12px; font-weight: 700; }
+    .top-post-rank.top-3 { background: #ea580c; }
+    .top-post-score { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 700; }
+    .top-post-metrics { font-size: 12.5px; color: var(--muted); }
+    .top-post-preview { font-size: 14px; color: var(--text); white-space: pre-wrap; word-break: break-word; line-height: 1.55; }
     .hidden { display: none !important; }
+    @media (max-width: 1020px) { .analytics-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
     @media (max-width: 900px) { .grid-2, .chart-grid { grid-template-columns: 1fr; } }
-    @media (max-width: 760px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } .main-tab-btn { flex: 1 1 calc(50% - 8px); } }
+    @media (max-width: 760px) { .kpi-grid, .analytics-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .keywords-chart-body .bar-list { grid-template-columns: 1fr; } .main-tab-btn { flex: 1 1 calc(50% - 8px); } }
     @media (max-width: 520px) { .row-2 { grid-template-columns: 1fr; } .main-tab-btn { flex: 1 1 100%; } }
   </style>
 </head>
@@ -334,12 +353,153 @@
     </div>
 
     <div id="panel-tab-analytics" class="hidden" role="tabpanel">
-      <section class="panel" aria-label="數據視覺化與 AI 爆文分析">
+      <section class="panel" aria-label="數據視覺化與報表匯出控制面板" style="margin-bottom: 16px;">
         <div class="panel-head">
-          <h2 class="panel-title">數據視覺化 &amp; AI 分析</h2>
+          <div>
+            <h2 class="panel-title" id="analytics-title">數據視覺化 &amp; AI 爆文分析</h2>
+            <div class="hint" id="analytics-subtitle">免 API Key 本地統計引擎 · 支援多維度視覺化圖表與多工作表 Excel / 離線圖表 HTML 報表匯出</div>
+          </div>
+          <button id="btn-analytics-refresh" type="button" class="btn btn-sm">重新整理來源</button>
         </div>
-        <div id="analytics-root" class="empty-state">數據視覺化與 AI 分析模組準備中（將於後續階段提供多維度統計圖表、整合報表匯出與純記憶體 LLM 爆文分析功能）。</div>
+
+        <div class="analytics-toolbar">
+          <div class="analytics-field">
+            <label for="analytics-source-type">資料來源類型</label>
+            <select id="analytics-source-type" aria-label="資料來源類型">
+              <option value="account">已存帳號貼文 (account)</option>
+              <option value="trend">趨勢／關注關鍵字 (trend)</option>
+              <option value="replies">單篇回應快取 (replies)</option>
+            </select>
+          </div>
+          <div class="analytics-field analytics-field-grow" id="analytics-account-wrap">
+            <label for="analytics-account-select">選擇已存帳號</label>
+            <select id="analytics-account-select" aria-label="選擇已存帳號">
+              <option value="">載入帳號清單中...</option>
+            </select>
+          </div>
+          <div class="analytics-field analytics-field-grow hidden" id="analytics-custom-wrap">
+            <label for="analytics-source-input" id="analytics-custom-label">來源識別碼</label>
+            <input id="analytics-source-input" class="input" type="text" placeholder="請輸入關鍵字或貼文代碼 (post_code)..." autocomplete="off" />
+          </div>
+          <button id="btn-analytics-load" type="button" class="btn btn-primary">產生統計圖表</button>
+        </div>
+
+        <div id="analytics-export-bar" class="export-bar hidden" style="margin-bottom: 0; padding-bottom: 0; border-bottom: none; border-top: 1px solid var(--border); padding-top: 12px;">
+          <span style="font-weight: 600; font-size: 13px; color: var(--muted);">整合報表匯出：</span>
+          <button id="btn-ana-exp-xlsx" type="button" class="btn btn-sm" data-analytics-export="xlsx">下載多工作表 Excel (.xlsx)</button>
+          <button id="btn-ana-exp-html" type="button" class="btn btn-sm" data-analytics-export="html">下載離線圖表報告 (.html)</button>
+          <button id="btn-ana-exp-md" type="button" class="btn btn-sm" data-analytics-export="md">下載統計摘要 (.md)</button>
+          <button id="btn-ana-exp-json" type="button" class="btn btn-sm" data-analytics-export="json">下載統計 JSON (.json)</button>
+        </div>
       </section>
+
+      <div id="analytics-empty" class="empty-state">請從上方選擇已存帳號或資料來源，點擊「產生統計圖表」載入多維度視覺化報表。</div>
+
+      <div id="analytics-content" class="hidden">
+        <div class="analytics-kpi-grid">
+          <div class="kpi-card"><div class="k-label">統計樣本篇數</div><div class="k-val" id="ana-kpi-posts">0</div></div>
+          <div class="kpi-card"><div class="k-label">總按讚數</div><div class="k-val" id="ana-kpi-likes">0</div></div>
+          <div class="kpi-card"><div class="k-label">總留言數</div><div class="k-val" id="ana-kpi-replies">0</div></div>
+          <div class="kpi-card"><div class="k-label">總轉發數</div><div class="k-val" id="ana-kpi-reposts">0</div></div>
+          <div class="kpi-card">
+            <div class="k-label">平均互動分</div>
+            <div class="k-val" id="ana-kpi-avg">0</div>
+            <div class="k-sub">讚 + 留言×3 + 轉發×2</div>
+          </div>
+          <div class="kpi-card">
+            <div class="k-label">互動分中位數</div>
+            <div class="k-val" id="ana-kpi-median">0</div>
+            <div class="k-sub">排除極端爆文基準</div>
+          </div>
+        </div>
+
+        <div class="chart-grid">
+          <article class="chart-card">
+            <div class="chart-card-head">
+              <div>
+                <h3 class="chart-card-title">時間趨勢折線圖</h3>
+                <span class="chart-card-sub">每日發文頻率與平均互動變化</span>
+              </div>
+              <div style="display: inline-flex; gap: 5px;">
+                <button id="btn-tl-count" type="button" class="btn btn-sm btn-primary" data-tl-metric="post_count">發文篇數</button>
+                <button id="btn-tl-avg" type="button" class="btn btn-sm" data-tl-metric="avg_engagement">平均互動</button>
+              </div>
+            </div>
+            <div id="chart-timeline"></div>
+          </article>
+
+          <article class="chart-card">
+            <div class="chart-card-head">
+              <div>
+                <h3 class="chart-card-title">字數 vs 互動分布散點圖</h3>
+                <span class="chart-card-sub">點擊圓點可直接開啟原貼文（最多採樣前 300 筆代表點）</span>
+              </div>
+            </div>
+            <div id="chart-scatter"></div>
+          </article>
+
+          <article class="chart-card chart-card-full">
+            <div class="chart-card-head">
+              <div>
+                <h3 class="chart-card-title">24×7 發佈時段熱力矩陣（台灣時間 UTC+8）</h3>
+                <span class="chart-card-sub">支援切換「發文篇數」與「平均互動分」找出黃金發文時段</span>
+              </div>
+            </div>
+            <div id="chart-heatmap"></div>
+          </article>
+
+          <article class="chart-card">
+            <div class="chart-card-head">
+              <div>
+                <h3 class="chart-card-title">分類／型態佔比環圈圖</h3>
+                <span class="chart-card-sub">各分類貼文篇數與百分比分布</span>
+              </div>
+            </div>
+            <div id="chart-donut"></div>
+          </article>
+
+          <article class="chart-card">
+            <div class="chart-card-head">
+              <div>
+                <h3 class="chart-card-title">內容特徵與篇幅互動對比</h3>
+                <span class="chart-card-sub">比較純文／圖影、單篇／串文及不同字數區間之平均互動分</span>
+              </div>
+            </div>
+            <div id="chart-content-compare"></div>
+          </article>
+
+          <article class="chart-card chart-card-full">
+            <div class="chart-card-head">
+              <div>
+                <h3 class="chart-card-title">高頻詞彙 Top 20</h3>
+                <span class="chart-card-sub">依出現篇數或平均互動分檢視核心議題熱詞</span>
+              </div>
+              <div style="display: inline-flex; gap: 5px;">
+                <button id="btn-kw-count" type="button" class="btn btn-sm btn-primary" data-kw-metric="count">出現次數</button>
+                <button id="btn-kw-avg" type="button" class="btn btn-sm" data-kw-metric="avg_engagement">平均互動</button>
+              </div>
+            </div>
+            <div id="chart-top-keywords" class="keywords-chart-body"></div>
+          </article>
+        </div>
+
+        <section class="panel" aria-label="爆文排行榜 Top 10" style="margin-bottom: 16px;">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">爆文排行榜 Top 10</h3>
+              <div class="hint">依綜合互動分（按讚 + 留言×3 + 轉發×2）降序排列</div>
+            </div>
+          </div>
+          <div id="analytics-top-posts" class="top-posts-list"></div>
+        </section>
+
+        <section id="analytics-llm-panel" class="panel" aria-label="AI 爆文與輿論洞察報告">
+          <div class="panel-head">
+            <h3 class="panel-title">AI 爆文結構與輿論洞察分析</h3>
+          </div>
+          <div id="analytics-llm-root" class="empty-state">AI 爆文與輿論洞察模組將於後續階段啟用（支援純記憶體 API Key 接入 Gemini / OpenAI 相容介面與本機 Ollama）。</div>
+        </section>
+      </div>
     </div>
   </div>
 
@@ -1088,11 +1248,29 @@
 
           const stats = document.createElement("div");
           stats.className = "post-stats";
+          const statsLeft = document.createElement("div");
+          statsLeft.className = "post-stats-metrics";
           for (const txt of [`❤️ ${p.like_count ?? "-"}`, `💬 ${p.reply_count ?? "-"}`, `🔁 ${p.repost_count ?? "-"}`]) {
             const span = document.createElement("span");
             span.textContent = txt;
-            stats.appendChild(span);
+            statsLeft.appendChild(span);
           }
+          const statsActions = document.createElement("div");
+          statsActions.className = "post-stats-actions";
+          const anaBtn = document.createElement("button");
+          anaBtn.type = "button";
+          anaBtn.className = "btn btn-sm post-analytics-btn";
+          anaBtn.textContent = "統計／AI 分析 →";
+          anaBtn.addEventListener("click", () => {
+            const targetUser = payload.username || p.username || "";
+            if (window.ThreadsAnalytics && typeof window.ThreadsAnalytics.openSource === "function") {
+              window.ThreadsAnalytics.openSource("account", targetUser);
+            } else if (window.ThreadsTabs && typeof window.ThreadsTabs.switchTo === "function") {
+              window.ThreadsTabs.switchTo("analytics");
+            }
+          });
+          statsActions.appendChild(anaBtn);
+          stats.append(statsLeft, statsActions);
           card.appendChild(stats);
           frag.appendChild(card);
         });
