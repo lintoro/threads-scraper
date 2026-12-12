@@ -1,7 +1,7 @@
 # 專案開發進度總表 (PROGRESS.md)
 
-> **當前版本**：`v3.0.0-alpha`（Phase 1 & Phase 2 完成；Phase 3 & Phase 4 待續）  
-> **最後更新**：2026-12-12  
+> **當前版本**：`v3.0.0`（Phase 1～4 全部完成）  
+> **最後更新**：2026-12-13  
 
 ---
 
@@ -19,8 +19,19 @@
   - `backend/core/exporter.py` 新增 `render_analytics_xlsx`（4~5 工作表）、`render_analytics_html`（離線圖表報告）與 `render_analytics_md`。
   - `backend/routers/extensions.py` 實作 `GET /api/analytics/stats` 與 `POST /api/analytics/export`；分頁 4 統計儀表板與分頁 1 跨分頁按鈕上線。
   - 目前累積通過 `uv run ruff check .` 與 **`196 passed`** 自動化測試（含 `tests/test_v3_phase1.py`、`tests/test_v3_analytics.py`）。
-- [ ] **Phase 3 — 單篇脆文回應深度爬蟲**（`docs/SDD_v3.md` §11）：待接續開發。
-- [ ] **Phase 4 — 趨勢關鍵字 Top 10、非同步 LLM 爆文分析、打包與文件**（`docs/SDD_v3.md` §10、§12.4–12.5）：待接續開發。
+- [x] **Phase 3 — 單篇脆文回應深度爬蟲**（`docs/SDD_v3.md` §11）：
+  - `backend/core/replies_scraper.py` 實作 `scrape_post_replies_async` 與 `extract_replies_from_json`（支援 `top`/`recent` 排序切換與 `default` 降級、depth 1~2 層級收斂、`max_child_threads` / `max_replies` 熔斷、`visited_post_codes` 防循環與中斷 `partial: true` 存檔）。
+  - `backend/core/exporter.py` 新增單篇回應快取 CRUD（`list_cached_replies` / `load_replies_payload` / `delete_replies_cache`）與四格式匯出（`json` / 縮排 `>`、`>>` `md` / `csv` / 多工作表 `xlsx`）。
+  - `backend/routers/extensions.py` 實作 `/api/replies/scrape`、`/api/replies`、`/api/replies/{post_code}`、`/api/replies/{post_code}/export` 與 `DELETE /api/replies/{post_code}`。
+  - 前端 `static/index.html` 與 `static/js/extensions.js` 完成分頁 3 表單、已存快取清單、30 筆分頁樹狀懶展開檢視、分頁 1 貼文卡片「抓這篇回應 →」連動與分頁 4 統計分析連動。
+  - 通過 `uv run ruff check .` 與 **`206 passed`** 自動化測試（含 `tests/test_v3_replies.py`）。
+- [x] **Phase 4 — 趨勢關鍵字 Top 10、非同步 LLM 爆文分析、打包與文件**（`docs/SDD_v3.md` §10、§12.4–12.5）：
+  - `backend/core/trends_scraper.py` 實作官方搜尋頁與首頁側邊欄 DOM 趨勢 Top 10 攔截（`official_available=False` 降級提示）、自訂關注關鍵字 `top`/`recent` 貼文擷取與 `latest_trends.json` 局部原子更新。
+  - `backend/core/analytics.py` 實作純記憶體 LLM 設定與金鑰管理（預設 `gemini-4-hydrogen`，`lifespan` 關閉清除、切換供應商清空）、DNS+IP SSRF 防護、隨機 XML 標籤 Prompt Injection 隔離、送 LLM 前低資訊語意清洗、`auto`/`viral`/`sentiment`/`strategy`/`needs` 五種分析模式與 `openai_compatible`/Ollama 支援。
+  - `backend/core/config.py` 與 `replies_scraper.py` 擴充支援 Threads `/share/<代碼>`、`/t/<代碼>` 短分享連結與轉址解析。
+  - `backend/routers/extensions.py` 實作 `/api/trends`、`/api/trends/fetch`、`/api/trends/keyword-posts` 與 `/api/analytics/llm/*`（`config`、`analyze`、`status`、`cancel`）。
+  - 前端 `static/index.html` 與 `static/js/extensions.js` 完成分頁 2 趨勢與關鍵字檢視、分頁 4 頂端 AI 設定與下拉來源選單、純 DOM 白名單 Markdown 報告渲染，以及分頁 1/3 每頁 `30/50/100` 與快速跳頁選單。
+  - 新增 `tests/test_v3_trends_llm.py`，累積通過 `uv run ruff check .` 與 **`228 passed`** 自動化測試，並完成 `build_exe.py` 單檔打包。
 
 ---
 

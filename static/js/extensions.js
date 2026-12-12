@@ -204,13 +204,92 @@
       customWrap.classList.remove("hidden");
       if (customLabel && customInput) {
         if (st === "trend") {
-          customLabel.textContent = "趨勢或關注關鍵字";
-          customInput.placeholder = "請輸入已擷取的關鍵字（例如 AI 或 #Threads）...";
+          customLabel.textContent = "選擇趨勢或關注關鍵字";
+          customInput.placeholder = "或手動輸入已擷取的關鍵字（例如 AI 或 #Threads）...";
         } else {
-          customLabel.textContent = "單篇貼文代碼 (post_code)";
-          customInput.placeholder = "請輸入已擷取回應的貼文代碼（例如 C8abc123XYZ）...";
+          customLabel.textContent = "選擇單篇回應快取 (post_code)";
+          customInput.placeholder = "或手動輸入貼文代碼（例如 C8abc123XYZ）...";
         }
       }
+      refreshAnalyticsCustomSources(st);
+    }
+  }
+
+  /**
+   * 依來源類型（trend / replies）從後端載入已存快取並填入下拉選單
+   * @param {"trend"|"replies"} sourceType
+   * @param {string} [preferredId]
+   * @returns {Promise<string>}
+   */
+  async function refreshAnalyticsCustomSources(sourceType, preferredId = "") {
+    const selectEl = $("analytics-custom-select");
+    const inputEl = $("analytics-source-input");
+    if (!selectEl) return "";
+
+    const prevVal = preferredId || (inputEl ? inputEl.value.trim() : "") || selectEl.value || "";
+    try {
+      let options = [];
+      if (sourceType === "trend") {
+        const data = await apiJson("/api/trends");
+        const kws = Array.isArray(data && data.keywords) ? data.keywords : [];
+        options = kws
+          .filter((k) => k && k.keyword)
+          .map((k) => {
+            const topCnt = Array.isArray(k.posts_top) ? k.posts_top.length : 0;
+            const recCnt = Array.isArray(k.posts_recent) ? k.posts_recent.length : 0;
+            return {
+              value: String(k.keyword).trim(),
+              label: `${k.keyword}（熱門 ${topCnt} / 最新 ${recCnt}）`
+            };
+          });
+      } else if (sourceType === "replies") {
+        const items = await apiJson("/api/replies");
+        const list = Array.isArray(items) ? items : [];
+        options = list
+          .filter((it) => it && it.post_code)
+          .map((it) => {
+            const author = it.author ? `@${it.author}` : "未知作者";
+            const preview = String(it.post_text_preview || "").slice(0, 22);
+            const cnt = Number(it.total_replies ?? 0);
+            return {
+              value: String(it.post_code).trim(),
+              label: `${author}｜${preview || it.post_code}（${cnt} 則）`
+            };
+          });
+      }
+
+      if (options.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = sourceType === "trend" ? "目前尚無趨勢／關鍵字快取" : "目前尚無單篇回應快取";
+        selectEl.replaceChildren(opt);
+        return "";
+      }
+
+      const frag = document.createDocumentFragment();
+      let matched = "";
+      for (const item of options) {
+        const opt = document.createElement("option");
+        opt.value = item.value;
+        opt.textContent = item.label;
+        if (prevVal && item.value.toLowerCase() === prevVal.toLowerCase()) {
+          matched = item.value;
+        }
+        frag.appendChild(opt);
+      }
+      selectEl.replaceChildren(frag);
+      const chosen = matched || options[0].value;
+      selectEl.value = chosen;
+      if (inputEl && (!preferredId || matched)) {
+        inputEl.value = chosen;
+      }
+      return chosen;
+    } catch (_) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "載入快取清單失敗";
+      selectEl.replaceChildren(opt);
+      return "";
     }
   }
 
@@ -712,10 +791,12 @@
         await loadAnalyticsStats("account", target);
       }
     } else {
+      const selectedCustom = await refreshAnalyticsCustomSources(validType, cleanedId);
+      const target = cleanedId || selectedCustom;
       const inputEl = $("analytics-source-input");
-      if (inputEl) inputEl.value = cleanedId;
-      if (cleanedId) {
-        await loadAnalyticsStats(validType, cleanedId);
+      if (inputEl && target) inputEl.value = target;
+      if (target) {
+        await loadAnalyticsStats(validType, target);
       }
     }
 
@@ -742,10 +823,27 @@
     const refreshBtn = $("btn-analytics-refresh");
     if (refreshBtn) {
       refreshBtn.addEventListener("click", async () => {
-        const chosen = await refreshAnalyticsAccounts();
-        if (analyticsState.sourceType === "account" && chosen) {
-          await loadAnalyticsStats("account", chosen);
+        const typeEl = $("analytics-source-type");
+        const st = (typeEl && typeEl.value) || "account";
+        if (st === "account") {
+          const chosen = await refreshAnalyticsAccounts();
+          if (chosen) {
+            await loadAnalyticsStats("account", chosen);
+          }
+        } else {
+          const chosen = await refreshAnalyticsCustomSources(st);
+          if (chosen) {
+            await loadAnalyticsStats(st, chosen);
+          }
         }
+      });
+    }
+
+    const customSelect = $("analytics-custom-select");
+    if (customSelect) {
+      customSelect.addEventListener("change", () => {
+        const inputEl = $("analytics-source-input");
+        if (inputEl) inputEl.value = customSelect.value || "";
       });
     }
 
@@ -841,8 +939,507 @@
   /**
    * 綁定頂部導覽按鈕點擊、鍵盤方向鍵切換與 hashchange 監聽
    */
+  const repliesState = {
+    initialized: false,
+    activePostCode: null,
+    payload: null,
+    page: 1,
+    pageSize: 30,
+    filteredDepth1: [],
+    childrenByParent: new Map(),
+    expandedParents: new Set()
+  };
+
+  function createSafeExtLink(label, rawUrl, className) {
+    const safe = safeHttpUrl(rawUrl);
+    if (!safe) return null;
+    const a = document.createElement("a");
+    a.href = safe;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    if (className) a.className = className;
+    a.textContent = label;
+    return a;
+  }
+
+  function formatReplyTime(iso) {
+    if (!iso) return "未知時間";
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return String(iso);
+    return dt.toLocaleString("zh-TW", { hour12: false });
+  }
+
+  async function refreshRepliesCacheList() {
+    const listEl = $("replies-cache-list");
+    if (!listEl) return;
+    try {
+      const items = await apiJson("/api/replies");
+      if (!Array.isArray(items) || items.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "empty-state";
+        empty.textContent = "尚未有已儲存的單篇回應資料。";
+        listEl.replaceChildren(empty);
+        return;
+      }
+
+      const frag = document.createDocumentFragment();
+      items.forEach((item) => {
+        const card = document.createElement("div");
+        card.className = "account-item" + (repliesState.activePostCode === item.post_code ? " active" : "");
+
+        const info = document.createElement("div");
+        const title = document.createElement("strong");
+        title.textContent = `${item.author ? `@${item.author} · ` : ""}${item.post_code}`;
+        const meta = document.createElement("div");
+        meta.className = "account-meta";
+        const partialTag = item.partial ? " · 部分擷取" : "";
+        meta.textContent = `${item.total_replies ?? 0} 則回應 · L${item.max_depth ?? 1} · ${item.sort || "top"}${partialTag}`;
+        info.append(title, meta);
+        if (item.post_text_preview) {
+          const prev = document.createElement("div");
+          prev.className = "account-meta";
+          prev.textContent = item.post_text_preview;
+          info.appendChild(prev);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "account-actions";
+        const loadBtn = document.createElement("button");
+        loadBtn.type = "button";
+        loadBtn.className = "btn btn-sm";
+        loadBtn.textContent = "檢視";
+        loadBtn.addEventListener("click", () => loadRepliesDetail(item.post_code));
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn btn-sm btn-danger";
+        delBtn.textContent = "刪除";
+        delBtn.addEventListener("click", async () => {
+          try {
+            await apiJson(`/api/replies/${encodeURIComponent(item.post_code)}`, { method: "DELETE" });
+            if (repliesState.activePostCode === item.post_code) {
+              repliesState.activePostCode = null;
+              repliesState.payload = null;
+              if ($("replies-viewer-content")) $("replies-viewer-content").classList.add("hidden");
+              if ($("replies-viewer-actions")) $("replies-viewer-actions").classList.add("hidden");
+              if ($("replies-viewer-empty")) $("replies-viewer-empty").classList.remove("hidden");
+              if ($("replies-viewer-meta")) $("replies-viewer-meta").textContent = "已刪除該筆回應快取";
+            }
+            await refreshRepliesCacheList();
+            showGlobalAlert("success", `已刪除貼文 ${item.post_code} 的回應快取。`);
+          } catch (err) {
+            showGlobalAlert("error", err.message || "刪除回應快取失敗");
+          }
+        });
+
+        actions.append(loadBtn, delBtn);
+        card.append(info, actions);
+        frag.appendChild(card);
+      });
+      listEl.replaceChildren(frag);
+    } catch (err) {
+      showGlobalAlert("error", `載入單篇回應清單失敗：${err.message || err}`);
+    }
+  }
+
+  function buildReplyChildCard(child) {
+    const card = document.createElement("article");
+    card.className = "reply-child-card";
+
+    const head = document.createElement("div");
+    head.className = "post-head";
+    const left = document.createElement("span");
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    badge.textContent = "L2 子回覆";
+    left.append(
+      badge,
+      document.createTextNode(
+        `@${child.username || "unknown"}${child.reply_to_username ? ` → @${child.reply_to_username}` : ""} · ${formatReplyTime(child.published_at)}`
+      )
+    );
+    head.appendChild(left);
+    const link = createSafeExtLink("原貼文 ↗", child.url, "");
+    if (link) head.appendChild(link);
+
+    const body = document.createElement("div");
+    body.className = "post-text";
+    body.style.marginBottom = "6px";
+    body.textContent = child.text || "（無文字內容）";
+
+    const metrics = document.createElement("div");
+    metrics.className = "post-stats-metrics";
+    metrics.style.fontSize = "12px";
+    metrics.style.color = "var(--muted)";
+    metrics.textContent = `❤️ ${child.like_count ?? "-"} · 💬 ${child.reply_count ?? "-"} · 🔁 ${child.repost_count ?? "-"}`;
+
+    card.append(head, body, metrics);
+    return card;
+  }
+
+  function renderRepliesTree() {
+    const payload = repliesState.payload;
+    if (!payload) return;
+
+    const allReplies = Array.isArray(payload.replies) ? payload.replies : [];
+    const q = ($("replies-search") ? $("replies-search").value : "").trim().toLowerCase();
+
+    const childrenMap = new Map();
+    const depth1List = [];
+    const orphanDepth2 = [];
+
+    allReplies.forEach((r) => {
+      if (Number(r.depth || 1) === 1) {
+        depth1List.push(r);
+      } else {
+        const key = String(r.parent_code || r.parent_id || "");
+        if (key) {
+          if (!childrenMap.has(key)) childrenMap.set(key, []);
+          childrenMap.get(key).push(r);
+        } else {
+          orphanDepth2.push(r);
+        }
+      }
+    });
+    repliesState.childrenByParent = childrenMap;
+
+    const filtered = depth1List.filter((r) => {
+      if (!q) return true;
+      const hitSelf = (r.text || "").toLowerCase().includes(q) || (r.username || "").toLowerCase().includes(q);
+      if (hitSelf) return true;
+      const kids = childrenMap.get(String(r.code || "")) || childrenMap.get(String(r.id || "")) || [];
+      return kids.some(
+        (c) => (c.text || "").toLowerCase().includes(q) || (c.username || "").toLowerCase().includes(q)
+      );
+    });
+
+    const filteredOrphans = orphanDepth2.filter((r) => {
+      if (!q) return true;
+      return (r.text || "").toLowerCase().includes(q) || (r.username || "").toLowerCase().includes(q);
+    });
+
+    repliesState.filteredDepth1 = filtered;
+    const pageSize = Number(repliesState.pageSize) || 30;
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    repliesState.page = Math.max(1, Math.min(repliesState.page, totalPages));
+
+    if ($("replies-count")) {
+      $("replies-count").textContent = `第 1 層 ${total} 則（總回應 ${allReplies.length} 則）`;
+    }
+
+    const listEl = $("replies-tree-list");
+    const pagEl = $("replies-pagination");
+    if (!listEl) return;
+
+    if (total === 0 && filteredOrphans.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "查無符合條件的回應。";
+      listEl.replaceChildren(empty);
+      if (pagEl) pagEl.classList.add("hidden");
+      return;
+    }
+
+    const startIdx = (repliesState.page - 1) * pageSize;
+    const frag = document.createDocumentFragment();
+    filtered.slice(startIdx, startIdx + pageSize).forEach((r, idx) => {
+      const card = document.createElement("article");
+      card.className = "reply-card";
+
+      const head = document.createElement("div");
+      head.className = "post-head";
+      const left = document.createElement("span");
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.textContent = `L1 #${startIdx + idx + 1}`;
+      left.append(
+        badge,
+        document.createTextNode(`@${r.username || "unknown"} · ${formatReplyTime(r.published_at)}`)
+      );
+      head.appendChild(left);
+      const link = createSafeExtLink("查看原貼文 ↗", r.url, "");
+      if (link) head.appendChild(link);
+
+      const textEl = document.createElement("div");
+      textEl.className = "post-text";
+      textEl.textContent = r.text || "（無文字內容）";
+
+      const stats = document.createElement("div");
+      stats.className = "post-stats";
+      const metrics = document.createElement("div");
+      metrics.className = "post-stats-metrics";
+      metrics.textContent = `❤️ ${r.like_count ?? "-"} · 💬 ${r.reply_count ?? "-"} · 🔁 ${r.repost_count ?? "-"}`;
+      stats.appendChild(metrics);
+
+      const kids = childrenMap.get(String(r.code || "")) || childrenMap.get(String(r.id || "")) || [];
+      const childWrap = document.createElement("div");
+      childWrap.className = "reply-children hidden";
+
+      if (kids.length > 0) {
+        const parentKey = String(r.code || r.id || idx);
+        const toggleBtn = document.createElement("button");
+        toggleBtn.type = "button";
+        toggleBtn.className = "btn btn-sm";
+        const isExpanded = repliesState.expandedParents.has(parentKey);
+        toggleBtn.textContent = isExpanded ? `收合子回覆 (${kids.length})` : `展開 ${kids.length} 則子回覆`;
+
+        if (isExpanded) {
+          kids.forEach((c) => childWrap.appendChild(buildReplyChildCard(c)));
+          childWrap.classList.remove("hidden");
+        }
+
+        toggleBtn.addEventListener("click", () => {
+          if (repliesState.expandedParents.has(parentKey)) {
+            repliesState.expandedParents.delete(parentKey);
+            childWrap.classList.add("hidden");
+            childWrap.replaceChildren();
+            toggleBtn.textContent = `展開 ${kids.length} 則子回覆`;
+          } else {
+            repliesState.expandedParents.add(parentKey);
+            const cFrag = document.createDocumentFragment();
+            kids.forEach((c) => cFrag.appendChild(buildReplyChildCard(c)));
+            childWrap.replaceChildren(cFrag);
+            childWrap.classList.remove("hidden");
+            toggleBtn.textContent = `收合子回覆 (${kids.length})`;
+          }
+        });
+        stats.appendChild(toggleBtn);
+      }
+
+      card.append(head, textEl, stats);
+      if (kids.length > 0) card.appendChild(childWrap);
+      frag.appendChild(card);
+    });
+
+    if (repliesState.page === totalPages && filteredOrphans.length > 0) {
+      filteredOrphans.forEach((orphan) => frag.appendChild(buildReplyChildCard(orphan)));
+    }
+
+    listEl.replaceChildren(frag);
+    if (pagEl) {
+      if (total > 0 || filteredOrphans.length > 0) {
+        pagEl.classList.remove("hidden");
+        if ($("replies-page-info")) {
+          $("replies-page-info").textContent = `第 ${repliesState.page} / ${totalPages} 頁（共 ${total} 則）`;
+        }
+        if ($("btn-replies-prev")) $("btn-replies-prev").disabled = repliesState.page <= 1;
+        if ($("btn-replies-next")) $("btn-replies-next").disabled = repliesState.page >= totalPages;
+        const jumpEl = $("replies-page-jump");
+        if (jumpEl) {
+          const jumpFrag = document.createDocumentFragment();
+          for (let pIdx = 1; pIdx <= totalPages; pIdx += 1) {
+            const opt = document.createElement("option");
+            opt.value = String(pIdx);
+            opt.textContent = `跳至第 ${pIdx} 頁`;
+            jumpFrag.appendChild(opt);
+          }
+          jumpEl.replaceChildren(jumpFrag);
+          jumpEl.value = String(repliesState.page);
+          jumpEl.disabled = totalPages <= 1;
+        }
+      } else {
+        pagEl.classList.add("hidden");
+      }
+    }
+  }
+
+  async function loadRepliesDetail(postCode) {
+    if (!postCode) return;
+    try {
+      const payload = await apiJson(`/api/replies/${encodeURIComponent(postCode)}`);
+      repliesState.activePostCode = payload.post_code || postCode;
+      repliesState.payload = payload;
+      repliesState.page = 1;
+      repliesState.expandedParents.clear();
+
+      if ($("replies-viewer-empty")) $("replies-viewer-empty").classList.add("hidden");
+      if ($("replies-viewer-content")) $("replies-viewer-content").classList.remove("hidden");
+      if ($("replies-viewer-actions")) $("replies-viewer-actions").classList.remove("hidden");
+
+      const code = encodeURIComponent(repliesState.activePostCode);
+      if ($("btn-reply-exp-json")) $("btn-reply-exp-json").href = `/api/replies/${code}/export?format=json`;
+      if ($("btn-reply-exp-md")) $("btn-reply-exp-md").href = `/api/replies/${code}/export?format=md`;
+      if ($("btn-reply-exp-csv")) $("btn-reply-exp-csv").href = `/api/replies/${code}/export?format=csv`;
+      if ($("btn-reply-exp-xlsx")) $("btn-reply-exp-xlsx").href = `/api/replies/${code}/export?format=xlsx`;
+
+      if ($("replies-viewer-meta")) {
+        const partialNote = payload.partial ? " · 部分擷取" : "";
+        $("replies-viewer-meta").textContent =
+          `代碼 ${repliesState.activePostCode} · 排序 ${payload.sort_applied || payload.sort || "default"} · L${payload.max_depth || 1} · 共 ${payload.total_replies ?? 0} 則${partialNote}`;
+      }
+
+      const rootEl = $("replies-root-post");
+      if (rootEl) {
+        const root = payload.root_post || {};
+        const rHead = document.createElement("div");
+        rHead.className = "post-head";
+        const rLeft = document.createElement("strong");
+        rLeft.textContent = `主貼文 @${root.username || "unknown"} · ${formatReplyTime(root.published_at)}`;
+        rHead.appendChild(rLeft);
+        const rLink = createSafeExtLink("開啟原貼文 ↗", payload.canonical_url || root.url, "");
+        if (rLink) rHead.appendChild(rLink);
+
+        const rText = document.createElement("div");
+        rText.className = "post-text";
+        rText.style.marginBottom = "6px";
+        rText.textContent = root.text || "（無主貼文文字內容）";
+
+        const rMeta = document.createElement("div");
+        rMeta.className = "hint";
+        rMeta.textContent = `❤️ ${root.like_count ?? "-"} · 💬 ${root.reply_count ?? "-"} · 🔁 ${root.repost_count ?? "-"}`;
+        rootEl.replaceChildren(rHead, rText, rMeta);
+      }
+
+      renderRepliesTree();
+      await refreshRepliesCacheList();
+    } catch (err) {
+      showGlobalAlert("error", `載入單篇回應失敗：${err.message || err}`);
+    }
+  }
+
+  async function handleStartRepliesScrape(ev) {
+    ev.preventDefault();
+    hideGlobalAlert();
+
+    const postUrl = ($("input-reply-url") ? $("input-reply-url").value : "").trim();
+    if (!postUrl) {
+      showGlobalAlert("error", "請輸入 Threads 貼文網址。");
+      return;
+    }
+
+    const sort = $("input-reply-sort") ? $("input-reply-sort").value : "top";
+    const maxDepth = parseInt($("input-reply-depth") ? $("input-reply-depth").value : "1", 10) || 1;
+    const maxReplies = parseInt($("input-reply-max") ? $("input-reply-max").value : "100", 10);
+    const maxChildThreads = parseInt($("input-reply-child-threads") ? $("input-reply-child-threads").value : "15", 10) || 15;
+    const maxIdle = parseInt($("input-reply-max-idle") ? $("input-reply-max-idle").value : "5", 10) || 5;
+    const headless = !($("input-reply-show-browser") && $("input-reply-show-browser").checked);
+
+    if (!Number.isInteger(maxReplies) || maxReplies < 0 || maxReplies > 50000) {
+      showGlobalAlert("error", "最多擷取回應數必須介於 0 到 50,000 之間。");
+      return;
+    }
+
+    try {
+      if (window.ThreadsApp && typeof window.ThreadsApp.updateBusyControls === "function") {
+        window.ThreadsApp.updateBusyControls(true);
+      }
+      await apiJson("/api/replies/scrape", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          post_url: postUrl,
+          sort,
+          max_depth: maxDepth,
+          max_replies: maxReplies,
+          max_child_threads: maxChildThreads,
+          max_idle: maxIdle,
+          headless
+        })
+      });
+      if (window.ThreadsApp && typeof window.ThreadsApp.pollStatusOnce === "function") {
+        await window.ThreadsApp.pollStatusOnce();
+      }
+    } catch (err) {
+      if (window.ThreadsApp && typeof window.ThreadsApp.refreshHealth === "function") {
+        await window.ThreadsApp.refreshHealth();
+      }
+      showGlobalAlert("error", err.message || "啟動單篇回應爬蟲失敗");
+    }
+  }
+
+  function openPostUrlInReplies(postUrl) {
+    switchTo("replies", { updateHash: true });
+    if ($("input-reply-url") && typeof postUrl === "string" && postUrl.trim()) {
+      $("input-reply-url").value = postUrl.trim();
+      $("input-reply-url").focus();
+    }
+  }
+
+  function initRepliesPanel() {
+    if (repliesState.initialized) return;
+    repliesState.initialized = true;
+
+    const form = $("replies-form");
+    if (form) form.addEventListener("submit", handleStartRepliesScrape);
+
+    const refreshBtn = $("btn-replies-refresh");
+    if (refreshBtn) refreshBtn.addEventListener("click", refreshRepliesCacheList);
+
+    const searchInput = $("replies-search");
+    if (searchInput) {
+      searchInput.addEventListener("input", () => {
+        repliesState.page = 1;
+        renderRepliesTree();
+      });
+    }
+
+    const prevBtn = $("btn-replies-prev");
+    if (prevBtn) {
+      prevBtn.addEventListener("click", () => {
+        if (repliesState.page > 1) {
+          repliesState.page -= 1;
+          renderRepliesTree();
+        }
+      });
+    }
+
+    const nextBtn = $("btn-replies-next");
+    if (nextBtn) {
+      nextBtn.addEventListener("click", () => {
+        const pageSize = Number(repliesState.pageSize) || 30;
+        const totalPages = Math.max(1, Math.ceil(repliesState.filteredDepth1.length / pageSize));
+        if (repliesState.page < totalPages) {
+          repliesState.page += 1;
+          renderRepliesTree();
+        }
+      });
+    }
+
+    const sizeSel = $("replies-page-size");
+    if (sizeSel) {
+      sizeSel.addEventListener("change", (ev) => {
+        const val = Number(ev.target.value);
+        repliesState.pageSize = [30, 50, 100].includes(val) ? val : 30;
+        repliesState.page = 1;
+        renderRepliesTree();
+      });
+    }
+
+    const jumpSel = $("replies-page-jump");
+    if (jumpSel) {
+      jumpSel.addEventListener("change", (ev) => {
+        const pageSize = Number(repliesState.pageSize) || 30;
+        const totalPages = Math.max(1, Math.ceil(repliesState.filteredDepth1.length / pageSize));
+        const targetPage = Math.max(1, Math.min(totalPages, Number(ev.target.value) || 1));
+        if (targetPage !== repliesState.page) {
+          repliesState.page = targetPage;
+          renderRepliesTree();
+        }
+      });
+    }
+
+    const toAnaBtn = $("btn-reply-to-analytics");
+    if (toAnaBtn) {
+      toAnaBtn.addEventListener("click", () => {
+        if (repliesState.activePostCode) {
+          openSource("replies", repliesState.activePostCode);
+        }
+      });
+    }
+
+    window.addEventListener("threads:tab-changed", (ev) => {
+      if (ev && ev.detail && ev.detail.tab === "replies") {
+        refreshRepliesCacheList();
+      }
+    });
+  }
+
   function initAll() {
     initAnalyticsPanel();
+    initLlmPanel();
+    initTrendsPanel();
+    initRepliesPanel();
     if (tabsInitialized) return;
 
     const navButtons = Array.from(document.querySelectorAll(".main-tab-btn[data-main-tab]"));
@@ -879,10 +1476,699 @@
     tabsInitialized = true;
   }
 
+  // =========================================================================
+  // 分頁 2：趨勢關鍵字 Top 10 & 自訂關注關鍵字
+  // =========================================================================
+  const trendsState = {
+    payload: null,
+    activeKeyword: null,
+    activeSort: "top"
+  };
+
+  function renderTrendPosts() {
+    const listEl = $("trends-posts-list");
+    const actionsEl = $("trends-viewer-actions");
+    if (!listEl) return;
+    listEl.replaceChildren();
+
+    const payload = trendsState.payload;
+    const keywords = payload && Array.isArray(payload.keywords) ? payload.keywords : [];
+    const activeEntry = keywords.find(
+      (k) => String(k.keyword || "").trim() === String(trendsState.activeKeyword || "").trim()
+    );
+
+    if (!activeEntry) {
+      if (actionsEl) actionsEl.classList.add("hidden");
+      return;
+    }
+
+    if (actionsEl) actionsEl.classList.remove("hidden");
+    if ($("btn-trend-sort-top")) {
+      $("btn-trend-sort-top").className =
+        trendsState.activeSort === "top" ? "btn btn-sm btn-primary" : "btn btn-sm";
+    }
+    if ($("btn-trend-sort-recent")) {
+      $("btn-trend-sort-recent").className =
+        trendsState.activeSort === "recent" ? "btn btn-sm btn-primary" : "btn btn-sm";
+    }
+
+    const posts =
+      trendsState.activeSort === "recent"
+        ? activeEntry.posts_recent || []
+        : activeEntry.posts_top || [];
+
+    if (!posts.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = `關鍵字「${activeEntry.keyword}」目前尚無 ${trendsState.activeSort === "recent" ? "最新" : "熱門"} 貼文快取。`;
+      listEl.appendChild(empty);
+      return;
+    }
+
+    posts.forEach((p) => {
+      const card = document.createElement("article");
+      card.className = "post-card";
+
+      const top = document.createElement("div");
+      top.className = "post-top";
+      const author = document.createElement("span");
+      author.style.fontWeight = "600";
+      author.textContent = p.username ? `@${p.username}` : "未知作者";
+      const dateSpan = document.createElement("span");
+      dateSpan.textContent = p.published_at || "";
+      top.appendChild(author);
+      top.appendChild(dateSpan);
+
+      const body = document.createElement("div");
+      body.className = "post-text";
+      body.textContent = p.text || "(無文字內容)";
+
+      const bottom = document.createElement("div");
+      bottom.className = "post-bottom";
+      const metrics = document.createElement("span");
+      metrics.textContent = `❤️ ${formatMetric(p.likes)} · 💬 ${formatMetric(p.replies)} · 🔁 ${formatMetric(p.reposts)}`;
+      bottom.appendChild(metrics);
+
+      const safeUrl = safeHttpUrl(p.url);
+      if (safeUrl) {
+        const link = document.createElement("a");
+        link.href = safeUrl;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "開啟原貼文 ↗";
+        bottom.appendChild(link);
+      }
+
+      card.appendChild(top);
+      card.appendChild(body);
+      card.appendChild(bottom);
+      listEl.appendChild(card);
+    });
+  }
+
+  function renderTrendsList() {
+    const listEl = $("trends-keywords-list");
+    const metaEl = $("trends-cache-meta");
+    const bannerEl = $("trends-official-banner");
+    if (!listEl) return;
+
+    const payload = trendsState.payload || { fetched_at: null, official_available: true, keywords: [] };
+    if (bannerEl) {
+      bannerEl.classList.toggle("hidden", payload.official_available !== false);
+    }
+
+    const keywords = Array.isArray(payload.keywords) ? payload.keywords : [];
+    if (metaEl) {
+      metaEl.textContent = payload.fetched_at
+        ? `最近更新：${payload.fetched_at} · 共 ${keywords.length} 個關鍵字`
+        : "尚未載入趨勢快取資料";
+    }
+
+    listEl.replaceChildren();
+    if (!keywords.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "尚未有趨勢或自訂關鍵字資料，請由上方發起擷取。";
+      listEl.appendChild(empty);
+      renderTrendPosts();
+      return;
+    }
+
+    if (!trendsState.activeKeyword || !keywords.some((k) => k.keyword === trendsState.activeKeyword)) {
+      trendsState.activeKeyword = keywords[0].keyword;
+    }
+
+    keywords.forEach((item) => {
+      const card = document.createElement("div");
+      card.className = "account-item" + (trendsState.activeKeyword === item.keyword ? " active" : "");
+
+      const info = document.createElement("div");
+      const name = document.createElement("div");
+      name.className = "account-name";
+      const srcLabel = item.source === "official" ? `官方 #${item.rank || ""}` : "自訂";
+      name.textContent = `[${srcLabel}] ${item.keyword}`;
+
+      const meta = document.createElement("div");
+      meta.className = "account-meta";
+      const topCnt = Array.isArray(item.posts_top) ? item.posts_top.length : 0;
+      const recCnt = Array.isArray(item.posts_recent) ? item.posts_recent.length : 0;
+      meta.textContent = `熱門 ${topCnt} 篇 · 最新 ${recCnt} 篇${item.description ? ` · ${item.description}` : ""}`;
+
+      info.appendChild(name);
+      info.appendChild(meta);
+
+      const btns = document.createElement("div");
+      btns.className = "account-btns";
+
+      const btnView = document.createElement("button");
+      btnView.type = "button";
+      btnView.className = "btn btn-sm";
+      btnView.textContent = "檢視貼文";
+      btnView.addEventListener("click", () => {
+        trendsState.activeKeyword = item.keyword;
+        renderTrendsList();
+      });
+
+      const btnAna = document.createElement("button");
+      btnAna.type = "button";
+      btnAna.className = "btn btn-sm btn-primary";
+      btnAna.textContent = "分析 →";
+      btnAna.addEventListener("click", () => {
+        openSource("trend", item.keyword);
+      });
+
+      btns.appendChild(btnView);
+      btns.appendChild(btnAna);
+
+      card.appendChild(info);
+      card.appendChild(btns);
+      listEl.appendChild(card);
+    });
+
+    renderTrendPosts();
+  }
+
+  async function refreshTrendsCache() {
+    try {
+      const data = await apiJson("/api/trends");
+      trendsState.payload = data;
+      renderTrendsList();
+    } catch (err) {
+      showGlobalAlert("error", `載入趨勢快取失敗：${err.message}`);
+    }
+  }
+
+  function initTrendsPanel() {
+    const btnRefresh = $("btn-trends-refresh");
+    if (btnRefresh) {
+      btnRefresh.addEventListener("click", refreshTrendsCache);
+    }
+
+    const btnOfficial = $("btn-fetch-official-trends");
+    if (btnOfficial) {
+      btnOfficial.addEventListener("click", async () => {
+        hideGlobalAlert();
+        const sort = $("input-trends-sort") ? $("input-trends-sort").value : "top";
+        const limit = Number($("input-trends-limit") ? $("input-trends-limit").value : 10) || 10;
+        const includePosts = Boolean($("input-trends-include-posts") && $("input-trends-include-posts").checked);
+        const showBrowser = Boolean($("input-trends-show-browser") && $("input-trends-show-browser").checked);
+        try {
+          if (window.ThreadsApp && typeof window.ThreadsApp.updateBusyControls === "function") {
+            window.ThreadsApp.updateBusyControls(true);
+          }
+          await apiJson("/api/trends/fetch", {
+            method: "POST",
+            body: JSON.stringify({
+              sort,
+              limit_per_keyword: Math.max(1, Math.min(50, limit)),
+              include_posts: includePosts,
+              headless: !showBrowser
+            })
+          });
+          showGlobalAlert("info", "已啟動官方趨勢 Top 10 擷取任務。");
+          if (window.ThreadsApp && typeof window.ThreadsApp.pollStatusOnce === "function") {
+            await window.ThreadsApp.pollStatusOnce();
+          }
+        } catch (err) {
+          if (window.ThreadsApp && typeof window.ThreadsApp.refreshHealth === "function") {
+            await window.ThreadsApp.refreshHealth();
+          }
+          showGlobalAlert("error", err.message);
+        }
+      });
+    }
+
+    const kwForm = $("trends-keyword-form");
+    if (kwForm) {
+      kwForm.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        hideGlobalAlert();
+        const keyword = ($("input-trend-keyword") ? $("input-trend-keyword").value : "").trim();
+        if (!keyword) {
+          showGlobalAlert("error", "請輸入要關注的關鍵字。");
+          return;
+        }
+        const sort = $("input-kw-sort") ? $("input-kw-sort").value : "top";
+        const limit = Number($("input-kw-limit") ? $("input-kw-limit").value : 10) || 10;
+        const showBrowser = Boolean($("input-trends-show-browser") && $("input-trends-show-browser").checked);
+        try {
+          if (window.ThreadsApp && typeof window.ThreadsApp.updateBusyControls === "function") {
+            window.ThreadsApp.updateBusyControls(true);
+          }
+          trendsState.activeKeyword = keyword;
+          trendsState.activeSort = sort;
+          await apiJson("/api/trends/keyword-posts", {
+            method: "POST",
+            body: JSON.stringify({
+              keyword,
+              sort,
+              limit: Math.max(1, Math.min(50, limit)),
+              headless: !showBrowser
+            })
+          });
+          showGlobalAlert("info", `已啟動關鍵字「${keyword}」擷取任務。`);
+          if (window.ThreadsApp && typeof window.ThreadsApp.pollStatusOnce === "function") {
+            await window.ThreadsApp.pollStatusOnce();
+          }
+        } catch (err) {
+          if (window.ThreadsApp && typeof window.ThreadsApp.refreshHealth === "function") {
+            await window.ThreadsApp.refreshHealth();
+          }
+          showGlobalAlert("error", err.message);
+        }
+      });
+    }
+
+    if ($("btn-trend-sort-top")) {
+      $("btn-trend-sort-top").addEventListener("click", () => {
+        trendsState.activeSort = "top";
+        renderTrendPosts();
+      });
+    }
+    if ($("btn-trend-sort-recent")) {
+      $("btn-trend-sort-recent").addEventListener("click", () => {
+        trendsState.activeSort = "recent";
+        renderTrendPosts();
+      });
+    }
+    if ($("btn-trend-to-analytics")) {
+      $("btn-trend-to-analytics").addEventListener("click", () => {
+        if (trendsState.activeKeyword) {
+          openSource("trend", trendsState.activeKeyword);
+        }
+      });
+    }
+
+    window.addEventListener("threads:tab-changed", (ev) => {
+      if (ev && ev.detail && ev.detail.tab === "trends") {
+        refreshTrendsCache();
+      }
+    });
+  }
+
+  // =========================================================================
+  // 分頁 4 下半部：純記憶體 LLM 爆文／輿論分析與純 DOM Markdown 渲染器
+  // =========================================================================
+  let llmPollTimer = null;
+
+  function showLlmAlert(type, message) {
+    const el = $("llm-inline-alert");
+    if (el) {
+      el.className = `alert ${type}`;
+      el.textContent = message;
+    }
+    showGlobalAlert(type, message);
+  }
+
+  function hideLlmAlert() {
+    const el = $("llm-inline-alert");
+    if (el) {
+      el.className = "alert hidden";
+      el.textContent = "";
+    }
+  }
+
+  function setLlmRunningUi(isRunning, statusText) {
+    const btnRun = $("btn-llm-analyze");
+    const btnSave = $("btn-llm-save-config");
+    const btnClear = $("btn-llm-clear-key");
+    const btnCancel = $("btn-llm-cancel");
+    const statusTextEl = $("llm-status-text");
+
+    if (btnRun) {
+      btnRun.disabled = isRunning;
+      btnRun.textContent = isRunning ? "AI 分析執行中..." : "開始 AI 深度分析";
+    }
+    if (btnSave) btnSave.disabled = isRunning;
+    if (btnClear) btnClear.disabled = isRunning;
+    if (btnCancel) btnCancel.classList.toggle("hidden", !isRunning);
+    if (statusTextEl && statusText !== undefined) {
+      statusTextEl.textContent = statusText;
+    }
+  }
+
+  async function saveLlmConfigFromForm() {
+    const provider = $("llm-provider") ? $("llm-provider").value : "gemini";
+    const model = ($("llm-model") ? $("llm-model").value : "").trim();
+    const baseUrl = ($("llm-base-url") ? $("llm-base-url").value : "").trim();
+    const isLocalOllama = Boolean($("llm-local-ollama") && $("llm-local-ollama").checked);
+    const apiKeyEl = $("llm-api-key");
+    const apiKey = apiKeyEl ? apiKeyEl.value.trim() : "";
+
+    const cfg = await apiJson("/api/analytics/llm/config", {
+      method: "POST",
+      body: JSON.stringify({
+        provider,
+        model,
+        base_url: baseUrl || null,
+        is_local_ollama: isLocalOllama,
+        api_key: apiKey || null
+      })
+    });
+    if (apiKeyEl) apiKeyEl.value = "";
+    applyLlmConfigToForm(cfg);
+    return cfg;
+  }
+
+  function appendInlineMarkdown(parent, text) {
+    const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+    let lastIdx = 0;
+    let match;
+    while ((match = tokenRe.exec(text)) !== null) {
+      if (match.index > lastIdx) {
+        parent.appendChild(document.createTextNode(text.slice(lastIdx, match.index)));
+      }
+      const tok = match[0];
+      if (tok.startsWith("**") && tok.endsWith("**")) {
+        const strong = document.createElement("strong");
+        strong.textContent = tok.slice(2, -2);
+        parent.appendChild(strong);
+      } else if (tok.startsWith("`") && tok.endsWith("`")) {
+        const code = document.createElement("code");
+        code.textContent = tok.slice(1, -1);
+        parent.appendChild(code);
+      } else if (tok.startsWith("[")) {
+        const sepIdx = tok.indexOf("](");
+        const label = tok.slice(1, sepIdx);
+        const rawUrl = tok.slice(sepIdx + 2, -1);
+        const safeUrl = safeHttpUrl(rawUrl);
+        if (safeUrl) {
+          const a = document.createElement("a");
+          a.href = safeUrl;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = label;
+          parent.appendChild(a);
+        } else {
+          parent.appendChild(document.createTextNode(label));
+        }
+      }
+      lastIdx = tokenRe.lastIndex;
+    }
+    if (lastIdx < text.length) {
+      parent.appendChild(document.createTextNode(text.slice(lastIdx)));
+    }
+  }
+
+  function renderSafeMarkdown(container, markdownText) {
+    container.replaceChildren();
+    container.className = "llm-markdown-report";
+    const lines = String(markdownText || "").replace(/\r\n/g, "\n").split("\n");
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!trimmed) {
+        i += 1;
+        continue;
+      }
+
+      const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+      if (headingMatch) {
+        const level = Math.min(4, headingMatch[1].length);
+        const h = document.createElement(`h${level}`);
+        h.style.margin = "12px 0 6px";
+        appendInlineMarkdown(h, headingMatch[2]);
+        container.appendChild(h);
+        i += 1;
+        continue;
+      }
+
+      // Markdown 表格（| col | col |）
+      if (trimmed.startsWith("|") && trimmed.endsWith("|") && i + 1 < lines.length && lines[i + 1].includes("---")) {
+        const table = document.createElement("table");
+        table.style.width = "100%";
+        table.style.borderCollapse = "collapse";
+        table.style.margin = "10px 0";
+        const thead = document.createElement("thead");
+        const headRow = document.createElement("tr");
+        trimmed
+          .slice(1, -1)
+          .split("|")
+          .forEach((cell) => {
+            const th = document.createElement("th");
+            th.style.border = "1px solid var(--border)";
+            th.style.padding = "6px 8px";
+            th.style.textAlign = "left";
+            appendInlineMarkdown(th, cell.trim());
+            headRow.appendChild(th);
+          });
+        thead.appendChild(headRow);
+        table.appendChild(thead);
+
+        const tbody = document.createElement("tbody");
+        i += 2;
+        while (i < lines.length && lines[i].trim().startsWith("|") && lines[i].trim().endsWith("|")) {
+          const row = document.createElement("tr");
+          lines[i]
+            .trim()
+            .slice(1, -1)
+            .split("|")
+            .forEach((cell) => {
+              const td = document.createElement("td");
+              td.style.border = "1px solid var(--border)";
+              td.style.padding = "6px 8px";
+              appendInlineMarkdown(td, cell.trim());
+              row.appendChild(td);
+            });
+          tbody.appendChild(row);
+          i += 1;
+        }
+        table.appendChild(tbody);
+        container.appendChild(table);
+        continue;
+      }
+
+      if (/^[-*]\s+/.test(trimmed)) {
+        const ul = document.createElement("ul");
+        ul.style.margin = "6px 0 6px 20px";
+        while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+          const li = document.createElement("li");
+          appendInlineMarkdown(li, lines[i].trim().replace(/^[-*]\s+/, ""));
+          ul.appendChild(li);
+          i += 1;
+        }
+        container.appendChild(ul);
+        continue;
+      }
+
+      if (/^\d+\.\s+/.test(trimmed)) {
+        const ol = document.createElement("ol");
+        ol.style.margin = "6px 0 6px 20px";
+        while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+          const li = document.createElement("li");
+          appendInlineMarkdown(li, lines[i].trim().replace(/^\d+\.\s+/, ""));
+          ol.appendChild(li);
+          i += 1;
+        }
+        container.appendChild(ol);
+        continue;
+      }
+
+      const p = document.createElement("p");
+      p.style.margin = "6px 0";
+      p.style.lineHeight = "1.6";
+      appendInlineMarkdown(p, trimmed);
+      container.appendChild(p);
+      i += 1;
+    }
+  }
+
+  function applyLlmConfigToForm(cfg) {
+    if (!cfg) return;
+    const providerEl = $("llm-provider");
+    const modelEl = $("llm-model");
+    const baseUrlEl = $("llm-base-url");
+    const ollamaEl = $("llm-local-ollama");
+    const openaiRow = $("llm-openai-row");
+    const badgeEl = $("llm-key-badge");
+
+    if (providerEl && cfg.provider) providerEl.value = cfg.provider;
+    if (modelEl && cfg.model) modelEl.value = cfg.model;
+    if (baseUrlEl) baseUrlEl.value = cfg.base_url || "";
+    if (ollamaEl) ollamaEl.checked = Boolean(cfg.is_local_ollama);
+    if (openaiRow) openaiRow.classList.toggle("hidden", cfg.provider !== "openai_compatible");
+    if (badgeEl) {
+      badgeEl.textContent = cfg.has_api_key ? "記憶體金鑰已設定" : "尚未設定金鑰";
+    }
+  }
+
+  async function refreshLlmConfig() {
+    try {
+      const cfg = await apiJson("/api/analytics/llm/config");
+      applyLlmConfigToForm(cfg);
+    } catch (_) {
+      // 忽略初始化查詢錯誤
+    }
+  }
+
+  function stopLlmPolling() {
+    if (llmPollTimer !== null) {
+      clearInterval(llmPollTimer);
+      llmPollTimer = null;
+    }
+  }
+
+  async function pollLlmStatusOnce() {
+    try {
+      const st = await apiJson("/api/analytics/llm/status");
+      const rootEl = $("analytics-llm-root");
+
+      if (st.status === "running") {
+        setLlmRunningUi(true, "AI 分析執行中，請稍候...");
+        return;
+      }
+
+      stopLlmPolling();
+      setLlmRunningUi(false);
+
+      if (st.status === "completed" && st.report_markdown) {
+        if ($("llm-status-text")) $("llm-status-text").textContent = "AI 分析完成";
+        showLlmAlert("success", "AI 深度分析完成！下方已顯示分析報告，也可透過報表匯出一併下載。");
+        analyticsState.llmReportMarkdown = st.report_markdown;
+        if (rootEl) renderSafeMarkdown(rootEl, st.report_markdown);
+      } else if (st.status === "failed") {
+        const errMsg = st.error || "AI 分析失敗";
+        if ($("llm-status-text")) $("llm-status-text").textContent = errMsg;
+        showLlmAlert("error", errMsg);
+        if (rootEl) {
+          rootEl.className = "empty-state";
+          rootEl.textContent = errMsg;
+        }
+      } else if (st.status === "cancelled") {
+        if ($("llm-status-text")) $("llm-status-text").textContent = "已取消 AI 分析";
+        showLlmAlert("info", "已取消 AI 分析。");
+      }
+    } catch (_) {
+      stopLlmPolling();
+      setLlmRunningUi(false);
+    }
+  }
+
+  function initLlmPanel() {
+    const providerEl = $("llm-provider");
+    const openaiRow = $("llm-openai-row");
+    if (providerEl && openaiRow) {
+      providerEl.addEventListener("change", () => {
+        openaiRow.classList.toggle("hidden", providerEl.value !== "openai_compatible");
+      });
+    }
+
+    const btnSave = $("btn-llm-save-config");
+    if (btnSave) {
+      btnSave.addEventListener("click", async () => {
+        hideGlobalAlert();
+        hideLlmAlert();
+        try {
+          await saveLlmConfigFromForm();
+          showLlmAlert("success", "已更新 LLM 連線設定（API Key 僅存於記憶體）。");
+        } catch (err) {
+          showLlmAlert("error", err.message);
+        }
+      });
+    }
+
+    const btnClear = $("btn-llm-clear-key");
+    if (btnClear) {
+      btnClear.addEventListener("click", async () => {
+        hideLlmAlert();
+        const provider = $("llm-provider") ? $("llm-provider").value : "gemini";
+        const model = ($("llm-model") ? $("llm-model").value : "gemini-4-hydrogen").trim() || "gemini-4-hydrogen";
+        const baseUrl = ($("llm-base-url") ? $("llm-base-url").value : "").trim();
+        const isLocalOllama = Boolean($("llm-local-ollama") && $("llm-local-ollama").checked);
+        try {
+          const cfg = await apiJson("/api/analytics/llm/config", {
+            method: "POST",
+            body: JSON.stringify({
+              provider,
+              model,
+              base_url: baseUrl || null,
+              is_local_ollama: isLocalOllama,
+              clear_key: true
+            })
+          });
+          if ($("llm-api-key")) $("llm-api-key").value = "";
+          applyLlmConfigToForm(cfg);
+          showLlmAlert("info", "已清除記憶體中的 API Key。");
+        } catch (err) {
+          showLlmAlert("error", err.message);
+        }
+      });
+    }
+
+    const btnAnalyze = $("btn-llm-analyze");
+    if (btnAnalyze) {
+      btnAnalyze.addEventListener("click", async () => {
+        try {
+          hideGlobalAlert();
+          hideLlmAlert();
+          const src = getSelectedSource();
+          if (!src.sourceId) {
+            showLlmAlert("error", "請先於下方選擇資料來源（已存帳號／趨勢關鍵字／單篇回應）後再開始 AI 分析。");
+            return;
+          }
+          const mode = $("llm-analysis-mode") ? $("llm-analysis-mode").value : "auto";
+          const topN = Number($("llm-top-n") ? $("llm-top-n").value : 20) || 20;
+          const customPrompt = ($("llm-custom-prompt") ? $("llm-custom-prompt").value : "").trim();
+          setLlmRunningUi(true, "正在同步設定並啟動 AI 分析...");
+          // 若使用者剛貼上 API Key 或修改模型而未先按「儲存連線設定」，自動先儲存一次
+          await saveLlmConfigFromForm();
+          await apiJson("/api/analytics/llm/analyze", {
+            method: "POST",
+            body: JSON.stringify({
+              source_type: src.sourceType,
+              source_id: src.sourceId,
+              analysis_mode: mode,
+              top_n: Math.max(1, Math.min(50, topN)),
+              custom_prompt: customPrompt || null
+            })
+          });
+          setLlmRunningUi(true, "AI 分析執行中，請稍候...");
+          showLlmAlert("info", `已啟動 AI 深度分析（來源：${src.sourceType} / ${src.sourceId}），請稍候...`);
+          const rootEl = $("analytics-llm-root");
+          if (rootEl) {
+            rootEl.className = "empty-state";
+            rootEl.textContent = "⏳ AI 深度分析執行中，模型推論約需 10～90 秒，完成後將自動顯示報告...";
+          }
+          stopLlmPolling();
+          llmPollTimer = setInterval(pollLlmStatusOnce, 1200);
+        } catch (err) {
+          setLlmRunningUi(false, "");
+          showLlmAlert("error", err && err.message ? err.message : String(err));
+        }
+      });
+    }
+
+    const btnCancel = $("btn-llm-cancel");
+    if (btnCancel) {
+      btnCancel.addEventListener("click", async () => {
+        try {
+          await apiJson("/api/analytics/llm/cancel", { method: "POST" });
+          await pollLlmStatusOnce();
+        } catch (err) {
+          showLlmAlert("error", err.message);
+        }
+      });
+    }
+
+    window.addEventListener("threads:tab-changed", (ev) => {
+      if (ev && ev.detail && ev.detail.tab === "analytics") {
+        refreshLlmConfig();
+      }
+    });
+  }
+
   window.ThreadsTabs = {
     VALID_TABS: VALID_TABS.slice(),
     switchTo,
     getCurrentTab: () => currentTab
+  };
+
+  window.ThreadsTrends = {
+    refresh: refreshTrendsCache,
+    onTaskFinished: async () => {
+      await refreshTrendsCache();
+    }
   };
 
   window.ThreadsAnalytics = {
@@ -892,6 +2178,18 @@
     refreshAccounts: refreshAnalyticsAccounts,
     setLlmReportMarkdown: (md) => {
       analyticsState.llmReportMarkdown = typeof md === "string" && md.trim() ? md : null;
+    }
+  };
+
+  window.ThreadsReplies = {
+    openPostUrl: openPostUrlInReplies,
+    loadDetail: loadRepliesDetail,
+    refreshList: refreshRepliesCacheList,
+    onTaskFinished: async (st) => {
+      await refreshRepliesCacheList();
+      if (st && st.result_id) {
+        await loadRepliesDetail(st.result_id);
+      }
     }
   };
 

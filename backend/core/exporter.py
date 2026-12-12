@@ -1884,3 +1884,280 @@ def render_analytics_html(
 </body>
 </html>
 """
+
+
+def replies_json_path(post_code: str, output_base: Path | None = None) -> Path:
+    """回傳指定貼文代碼的回應快取 JSON 路徑，並驗證無路徑遍歷風險。"""
+    valid_code = config.validate_post_code(post_code)
+    base = output_base or config.get_replies_dir()
+    base_resolved = base.resolve()
+    target = (base / valid_code / f"replies_{valid_code}.json").resolve()
+    if not target.is_relative_to(base_resolved):
+        raise ValueError("貼文代碼包含不安全的路徑結構")
+    return base / valid_code / f"replies_{valid_code}.json"
+
+
+def _resolve_existing_replies_json(post_code: str, output_base: Path | None = None) -> Path:
+    """驗證貼文代碼並確認回應快取 JSON 檔案存在。"""
+    json_path = replies_json_path(post_code, output_base=output_base)
+    if not json_path.is_file():
+        raise FileNotFoundError(f"找不到貼文 {post_code} 的回應快取資料")
+    return json_path
+
+
+def list_cached_replies(output_base: Path | None = None) -> list[dict[str, Any]]:
+    """掃描本地 _replies 快取目錄並回傳所有已存單篇回應摘要清單。"""
+    base = output_base or config.get_replies_dir()
+    if not base.is_dir():
+        return []
+
+    items: list[dict[str, Any]] = []
+    for entry in base.iterdir():
+        if not entry.is_dir():
+            continue
+        try:
+            valid_code = config.validate_post_code(entry.name)
+        except ValueError:
+            continue
+
+        json_path = entry / f"replies_{valid_code}.json"
+        if not json_path.is_file():
+            continue
+        try:
+            data = json.loads(json_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+
+        root_post = data.get("root_post") if isinstance(data.get("root_post"), dict) else {}
+        replies_raw = data.get("replies") if isinstance(data.get("replies"), list) else []
+        raw_text = str(root_post.get("text") or "").replace("\r", " ").replace("\n", " ").strip()
+        preview = raw_text[:100] + ("..." if len(raw_text) > 100 else "")
+        items.append(
+            {
+                "post_code": valid_code,
+                "author": str(root_post.get("username") or ""),
+                "post_text_preview": preview,
+                "total_replies": int(data.get("total_replies") or len(replies_raw)),
+                "max_depth": int(data.get("max_depth") or 1),
+                "sort": str(data.get("sort") or "top"),
+                "partial": bool(data.get("partial", False)),
+                "scraped_at": data.get("scraped_at"),
+            }
+        )
+
+    items.sort(key=lambda item: str(item.get("scraped_at") or ""), reverse=True)
+    return items
+
+
+def load_replies_payload(post_code: str, output_base: Path | None = None) -> dict[str, Any]:
+    """讀取指定貼文代碼的完整回應 JSON 快取。"""
+    json_path = _resolve_existing_replies_json(post_code, output_base=output_base)
+    return json.loads(json_path.read_text(encoding="utf-8"))
+
+
+def delete_replies_cache(post_code: str, output_base: Path | None = None) -> None:
+    """刪除指定貼文代碼的本地回應快取資料夾。"""
+    valid_code = config.validate_post_code(post_code)
+    base = output_base or config.get_replies_dir()
+    target_dir = (base / valid_code).resolve()
+    if not target_dir.is_relative_to(base.resolve()) or target_dir == base.resolve():
+        raise ValueError("貼文代碼包含不安全的路徑結構")
+    if not target_dir.exists():
+        raise FileNotFoundError(f"找不到貼文 {valid_code} 的回應快取資料")
+    shutil.rmtree(target_dir)
+
+
+def _order_replies_tree(replies: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """將回應依樹狀親子關係排序：depth=1 後緊接其 depth=2 子回覆。"""
+    depth1 = [r for r in replies if int(r.get("depth") or 1) == 1]
+    depth2 = [r for r in replies if int(r.get("depth") or 1) >= 2]
+    children_by_parent: dict[str, list[dict[str, Any]]] = {}
+    used_ids: set[str] = set()
+
+    for r in depth2:
+        p_key = str(r.get("parent_code") or r.get("parent_id") or "")
+        children_by_parent.setdefault(p_key, []).append(r)
+
+    ordered: list[dict[str, Any]] = []
+    for parent in depth1:
+        ordered.append(parent)
+        p_code = str(parent.get("code") or "")
+        p_id = str(parent.get("id") or "")
+        for key in (p_code, p_id):
+            if key and key in children_by_parent:
+                for child in children_by_parent[key]:
+                    cid = str(child.get("id") or child.get("code") or "")
+                    if cid not in used_ids:
+                        ordered.append(child)
+                        used_ids.add(cid)
+
+    # 補入任何孤兒 depth>=2 節點，避免遺漏資料
+    for r in depth2:
+        cid = str(r.get("id") or r.get("code") or "")
+        if cid not in used_ids:
+            ordered.append(r)
+            used_ids.add(cid)
+    return ordered
+
+
+def render_replies_md(payload: dict[str, Any]) -> str:
+    """將單篇脆文回應樹渲染為縮排 Markdown 文件（> / >> 表達層級）。"""
+    post_code = str(payload.get("post_code") or "")
+    canonical_url = str(payload.get("canonical_url") or "")
+    root_post = payload.get("root_post") if isinstance(payload.get("root_post"), dict) else {}
+    author = str(root_post.get("username") or "")
+    replies = [r for r in (payload.get("replies") or []) if isinstance(r, dict)]
+    ordered = _order_replies_tree(replies)
+
+    lines: list[str] = [
+        f"# 單篇脆文回應深度匯出：`{post_code}`",
+        "",
+        f"- 原貼文作者：`@{author}`" if author else "- 原貼文作者：未知",
+        f"- 原貼文連結：{canonical_url}" if canonical_url else "- 原貼文連結：-",
+        f"- 擷取時間：{payload.get('scraped_at') or '-'}",
+        f"- 排序方式：{payload.get('sort_applied') or payload.get('sort') or 'default'}",
+        f"- 深入層級：depth {payload.get('max_depth') or 1}",
+        f"- 回應總數：{len(ordered)} 則{'（部分擷取）' if payload.get('partial') else ''}",
+        "",
+        "## 主貼文內容",
+        "",
+    ]
+    root_text = str(root_post.get("text") or "").strip() or "（無文字內容）"
+    lines.append(root_text)
+    lines.extend(["", "---", "", "## 回應樹狀清單", ""])
+
+    if not ordered:
+        lines.append("_尚無回應資料。_")
+        return "\n".join(lines) + "\n"
+
+    for idx, r in enumerate(ordered, start=1):
+        depth = int(r.get("depth") or 1)
+        prefix = ">>" if depth >= 2 else ">"
+        r_user = str(r.get("username") or "unknown")
+        reply_to = str(r.get("reply_to_username") or "")
+        published = str(r.get("published_at") or "-")
+        likes = r.get("like_count") if r.get("like_count") is not None else "-"
+        rep_cnt = r.get("reply_count") if r.get("reply_count") is not None else "-"
+        url = str(r.get("url") or "")
+        target_note = f" → @{reply_to}" if reply_to else ""
+
+        lines.append(
+            f"{prefix} **#{idx} [L{depth}] @{r_user}{target_note}** ({published}) | ❤️ {likes} · 💬 {rep_cnt}"
+            + (f" | [連結]({url})" if url else "")
+        )
+        body_lines = (str(r.get("text") or "").strip() or "（無文字內容）").splitlines()
+        for bl in body_lines:
+            lines.append(f"{prefix} {bl}")
+        lines.append("")
+
+    return "\n".join(lines)
+
+
+def render_replies_csv(payload: dict[str, Any]) -> bytes:
+    """將單篇脆文回應匯出為 UTF-8 BOM CSV（含層級、回覆對象帳號與公式注入防護）。"""
+    replies = [r for r in (payload.get("replies") or []) if isinstance(r, dict)]
+    ordered = _order_replies_tree(replies)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(
+        [
+            "層級",
+            "回覆對象帳號",
+            "帳號",
+            "發佈時間",
+            "內容",
+            "按讚數",
+            "回覆數",
+            "轉發數",
+            "貼文連結",
+            "貼文代碼",
+        ]
+    )
+    for r in ordered:
+        writer.writerow(
+            [
+                int(r.get("depth") or 1),
+                _sanitize_csv_cell(r.get("reply_to_username") or ""),
+                _sanitize_csv_cell(r.get("username") or ""),
+                _sanitize_csv_cell(r.get("published_at") or ""),
+                _sanitize_csv_cell(r.get("text") or ""),
+                "" if r.get("like_count") is None else r.get("like_count"),
+                "" if r.get("reply_count") is None else r.get("reply_count"),
+                "" if r.get("repost_count") is None else r.get("repost_count"),
+                _sanitize_csv_cell(r.get("url") or ""),
+                _sanitize_csv_cell(r.get("code") or ""),
+            ]
+        )
+    return ("\ufeff" + buf.getvalue()).encode("utf-8")
+
+
+def render_replies_xlsx(payload: dict[str, Any]) -> bytes:
+    """將單篇脆文回應匯出為原生多工作表 Excel (.xlsx) 檔案。"""
+    post_code = str(payload.get("post_code") or "")
+    root_post = payload.get("root_post") if isinstance(payload.get("root_post"), dict) else {}
+    replies = [r for r in (payload.get("replies") or []) if isinstance(r, dict)]
+    ordered = _order_replies_tree(replies)
+
+    overview_rows: list[list[Any]] = [
+        ["項目", "數值"],
+        ["貼文代碼", _sanitize_spreadsheet_cell(post_code)],
+        ["原貼文作者", _sanitize_spreadsheet_cell(f"@{root_post.get('username') or ''}")],
+        ["原貼文連結", _sanitize_spreadsheet_cell(payload.get("canonical_url") or "")],
+        ["擷取時間", _sanitize_spreadsheet_cell(payload.get("scraped_at") or "")],
+        ["排序方式", _sanitize_spreadsheet_cell(payload.get("sort_applied") or payload.get("sort") or "default")],
+        ["深入層級", int(payload.get("max_depth") or 1)],
+        ["回應總數", len(ordered)],
+        ["是否部分擷取", "是" if payload.get("partial") else "否"],
+        ["主貼文內容", _sanitize_spreadsheet_cell(root_post.get("text") or "")],
+    ]
+
+    reply_rows: list[list[Any]] = [
+        [
+            "層級",
+            "回覆對象帳號",
+            "帳號",
+            "發佈時間",
+            "內容",
+            "按讚數",
+            "回覆數",
+            "轉發數",
+            "貼文連結",
+            "貼文代碼",
+        ]
+    ]
+    for r in ordered:
+        reply_rows.append(
+            [
+                int(r.get("depth") or 1),
+                _sanitize_spreadsheet_cell(r.get("reply_to_username") or ""),
+                _sanitize_spreadsheet_cell(r.get("username") or ""),
+                _sanitize_spreadsheet_cell(r.get("published_at") or ""),
+                _sanitize_spreadsheet_cell(r.get("text") or ""),
+                "" if r.get("like_count") is None else int(r.get("like_count")),
+                "" if r.get("reply_count") is None else int(r.get("reply_count")),
+                "" if r.get("repost_count") is None else int(r.get("repost_count")),
+                _sanitize_spreadsheet_cell(r.get("url") or ""),
+                _sanitize_spreadsheet_cell(r.get("code") or ""),
+            ]
+        )
+
+    return _build_workbook_xlsx(
+        [
+            {
+                "name": "回應清單",
+                "rows": reply_rows,
+                "col_widths": [8, 18, 18, 22, 60, 10, 10, 10, 44, 18],
+                "hyperlink_cols": {8},
+            },
+            {
+                "name": "主貼文摘要",
+                "rows": overview_rows,
+                "col_widths": [18, 64],
+                "hyperlink_cols": set(),
+            },
+        ]
+    )
+

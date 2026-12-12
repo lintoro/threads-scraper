@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from backend.core import config, exporter, scraper
+from backend.core import analytics, config, exporter, scraper
 from backend.routers import extensions
 
 # 確保 Windows 註冊表異常時仍維持正確的靜態資源 MIME 類型，避免 X-Content-Type-Options: nosniff 阻擋載入
@@ -432,7 +432,11 @@ def _make_confirm_callback(task_id: str) -> Callable[[int], Awaitable[bool]]:
 
         if decision == "continue":
             _task_state.status = "running"
-            _task_state.stage = "scraping_tab"
+            _task_state.stage = (
+                "scraping_replies"
+                if _task_state.task_type == "replies_scrape"
+                else "scraping_tab"
+            )
             _task_state.confirm_prompt = None
             _task_state.confirm_count = None
             _task_state.confirm_action = None
@@ -614,6 +618,8 @@ async def lifespan(_app: FastAPI):
             _force_skip_expand_event.set()
             _confirm_event.set()
         await scraper.close_active_browsers(timeout=3.0)
+        await analytics.cancel_llm_analysis_task()
+        analytics.clear_runtime_llm_key()
 
 
 app = FastAPI(

@@ -102,20 +102,38 @@ def validate_post_code(code: str) -> str:
     return code
 
 
+_THREADS_SHARE_URL_RE = re.compile(
+    r"https?://(?:www\.)?threads\.(?:com|net)/[^\s<>\"'\\]+",
+    re.IGNORECASE,
+)
+
+
 def validate_post_url(raw: str) -> tuple[str, str, str]:
-    """驗證並正規化 Threads 貼文連結，回傳 (username, post_code, canonical_url)。"""
+    """驗證並正規化 Threads 貼文連結（支援標準網址、/t/ 短分享連結與分享文字夾帶連結）。"""
     if not isinstance(raw, str):
         raise ValueError("貼文連結必須為字串")  # noqa: TRY004
 
     cleaned = raw.strip()
     if not cleaned:
         raise ValueError("貼文連結不可為空")
-    if "\\" in cleaned or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
-        raise ValueError("貼文連結包含非法空白、反斜線或控制字元")
+    if "\\" in cleaned or any((ord(ch) < 32 and ch not in ("\r", "\n", "\t")) or ord(ch) == 127 for ch in cleaned):
+        raise ValueError("貼文連結包含非法反斜線或控制字元")
+
+    # 支援從 Threads App 複製的分享文字中自動擷取網址
+    if any(ch.isspace() for ch in cleaned):
+        matched = _THREADS_SHARE_URL_RE.search(cleaned)
+        if not matched:
+            raise ValueError("貼文連結包含非法空白，或未偵測到有效的 threads.com / threads.net 網址")
+        cleaned = matched.group(0).rstrip(".,;:!?)\"'」』】")
+
+    # 支援省略 https:// 的複製網址（例如 www.threads.com/@user/post/CODE）
+    if re.match(r"^(?:www\.)?threads\.(?:com|net)/", cleaned, re.IGNORECASE):
+        cleaned = f"https://{cleaned}"
 
     parsed = urllib.parse.urlsplit(cleaned)
-    if parsed.scheme.lower() != "https":
-        raise ValueError("貼文連結必須使用 https:// 協定")
+    scheme = parsed.scheme.lower()
+    if scheme not in ("https", "http"):
+        raise ValueError("貼文連結必須使用 https:// 或 http:// 協定")
     if parsed.username is not None or parsed.password is not None or parsed.port is not None:
         raise ValueError("貼文連結不可包含帳號密碼或自訂連接埠")
 
@@ -129,8 +147,18 @@ def validate_post_url(raw: str) -> tuple[str, str, str]:
 
     normalized_path = parsed.path.rstrip("/")
     parts = normalized_path.split("/")
-    if len(parts) != 4 or parts[0] != "" or not parts[1].startswith("@") or parts[2] != "post":
-        raise ValueError("貼文連結格式錯誤，標準格式為 https://www.threads.com/@帳號/post/貼文代碼")
+
+    # 支援短分享連結格式：https://www.threads.com/t/貼文代碼 或 https://www.threads.com/share/貼文代碼
+    if len(parts) >= 3 and parts[0] == "" and parts[1] in ("t", "share"):
+        post_code = validate_post_code(parts[2])
+        canonical_url = f"https://www.threads.com/{parts[1]}/{post_code}"
+        return "", post_code, canonical_url
+
+    # 支援標準格式：/@帳號/post/貼文代碼（允許尾端附帶 /media 等子路徑）
+    if len(parts) < 4 or parts[0] != "" or not parts[1].startswith("@") or parts[2] != "post":
+        raise ValueError(
+            "貼文連結格式錯誤，支援 https://www.threads.com/@帳號/post/代碼 或 https://www.threads.com/t/代碼"
+        )
 
     raw_user = parts[1][1:]
     if not raw_user or raw_user.startswith("@"):

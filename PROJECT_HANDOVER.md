@@ -1,7 +1,7 @@
 # 專案交接手冊與異機開發指南 (PROJECT_HANDOVER.md)
 
-> **當前系統版本**：`v3.0.0-alpha`（Phase 1 & Phase 2 已完成；Phase 3 & Phase 4 待續）  
-> **最後更新時間**：2026-12-12  
+> **當前系統版本**：`v3.0.0`（Phase 1～4 全部完成）  
+> **最後更新時間**：2026-12-13  
 > **遠端倉庫**：`https://github.com/lintoro/threads-scraper`  
 > **設計規格文件**：`docs/SDD_v3.md`（v3.1 EGM 審查定稿版）  
 > **執行環境**：Windows 10/11、Python `>=3.11`（目前 `.venv` 為 3.13）+ `uv` + FastAPI + Playwright（調用本機 Chrome / Edge）  
@@ -35,13 +35,13 @@ uv sync
 uv run ruff check .
 uv run pytest -q
 ```
-預期結果：`All checks passed!` 與 `196 passed`。
+預期結果：`All checks passed!` 與 `228 passed`。
 
-### Step 3.5：異機接續開發 v3.0 Phase 3 & Phase 4 SOP
-1. 請先讀取 **`docs/SDD_v3.md` 第 10～13 章** 與 **`PROGRESS.md`** 掌握目前斷點（Phase 1 & 2 已完工並通過 `196` 項測試）。
-2. **省額度建議**：在另一台電腦接續開工時，**建議直接以單一對話依序實作（不開 `/swarm`）**，可省下約 75% 以上 Token 與額度消耗：
-   - **下一階段（Phase 3）**：實作 `backend/core/replies_scraper.py`、`exporter.py` 回應匯出、`backend/routers/extensions.py` `/api/replies/*`、分頁 3 前端樹狀檢視與 `tests/test_v3_replies.py`。
-   - **最終階段（Phase 4）**：實作 `backend/core/trends_scraper.py`、`analytics.py` 非同步 LLM 分析、`/api/trends/*` 與 `/api/analytics/llm/*`、分頁 2 與分頁 4 AI 面板、`tests/test_v3_trends_llm.py`，最後更新文件並執行 `uv run python build_exe.py` 重新打包單檔執行檔。
+### Step 3.5：v3.0.0 異地接續開發狀態摘要
+- `v3.0.0` Phase 1～4 已全數完工並通過 `uv run ruff check .` 與 `228 passed` 自動化測試，且已完成實機測試：
+  - **Phase 3（單篇回應深度爬蟲）**：支援標準 `/@帳號/post/代碼`、`/t/代碼` 與 `/share/代碼` 分享連結及轉址解析，支援 `top`/`recent`、`depth 1~2`、4 格式匯出與分頁 3 樹狀檢視（每頁 `30/50/100` 切換與快速跳頁）。
+  - **Phase 4（趨勢關鍵字 & 非同步 LLM 分析）**：支援 `/search` 與首頁側邊欄「最新趨勢話題」DOM 擷取、自訂關鍵字局部更新；純記憶體 API Key（預設 `gemini-4-hydrogen`，亦支援 `openai_compatible` / 本機 Ollama）、SSRF 與 Prompt Injection 隔離、送 LLM 前低資訊口水／表情清洗、`auto`/`viral`/`sentiment`/`strategy`/`needs` 五種分析模式、分頁 4 頂端設定面板與下拉來源選單。
+  - **單檔打包**：已透過 `uv run python build_exe.py` 產出 `dist/ThreadsScraper.exe`。
 
 ### Step 4：啟動 Web 儀表板並登入 Threads（每台新電腦僅需登入一次）
 1. 雙擊 `一鍵抓取Threads.bat`，或於終端機執行：

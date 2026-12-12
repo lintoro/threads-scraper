@@ -168,6 +168,11 @@
     .top-post-score { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 700; }
     .top-post-metrics { font-size: 12.5px; color: var(--muted); }
     .top-post-preview { font-size: 14px; color: var(--text); white-space: pre-wrap; word-break: break-word; line-height: 1.55; }
+    .replies-tree-list { display: flex; flex-direction: column; gap: 10px; }
+    .reply-card { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: #ffffff; }
+    .reply-children { margin-top: 10px; margin-left: 20px; padding-left: 14px; border-left: 3px solid #cbd5e1; display: flex; flex-direction: column; gap: 8px; }
+    .reply-child-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: #f8fafc; }
+    .reply-root-card { border: 1px solid #bfdbfe; border-radius: 10px; padding: 14px 16px; background: #eff6ff; margin-bottom: 14px; }
     .hidden { display: none !important; }
     @media (max-width: 1020px) { .analytics-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
     @media (max-width: 900px) { .grid-2, .chart-grid { grid-template-columns: 1fr; } }
@@ -197,6 +202,10 @@
       <button type="button" class="main-tab-btn" role="tab" aria-selected="false" aria-controls="panel-tab-replies" data-main-tab="replies">單篇回應深度爬蟲</button>
       <button type="button" class="main-tab-btn" role="tab" aria-selected="false" aria-controls="panel-tab-analytics" data-main-tab="analytics">數據視覺化 &amp; AI 分析</button>
     </nav>
+
+    <div id="global-busy-banner" class="alert info hidden" role="status" style="margin-bottom: 12px;">
+      <span>⏳ 目前已有背景工作執行中，其他擷取／登入按鈕已暫時鎖定，請等待完成或於狀態列中斷任務。</span>
+    </div>
 
     <div id="alert-box" class="alert hidden" role="alert">
       <span id="alert-msg"></span>
@@ -326,8 +335,14 @@
         </div>
         <div id="posts-list"></div>
         <div id="pagination" class="pagination hidden">
+          <select id="viewer-page-size" aria-label="每頁顯示篇數">
+            <option value="30" selected>每頁 30 篇</option>
+            <option value="50">每頁 50 篇</option>
+            <option value="100">每頁 100 篇</option>
+          </select>
           <button id="btn-prev-page" type="button" class="btn btn-sm">上一頁</button>
           <span id="page-info" style="font-size: 13px; color: var(--muted);">第 1 / 1 頁</span>
+          <select id="viewer-page-jump" aria-label="快速跳至第幾頁"></select>
           <button id="btn-next-page" type="button" class="btn btn-sm">下一頁</button>
         </div>
       </div>
@@ -335,24 +350,290 @@
     </div>
 
     <div id="panel-tab-trends" class="hidden" role="tabpanel">
-      <section class="panel" aria-label="趨勢關鍵字雷達">
+      <div class="grid-2" style="margin-bottom: 16px;">
+        <section class="panel" aria-label="官方趨勢榜單 Top 10">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">官方趨勢榜單 Top 10</h2>
+              <div class="hint">攔截 Threads 搜尋頁官方熱門話題；若帳號未開放將明確提示改用自訂關鍵字</div>
+            </div>
+            <button id="btn-trends-refresh" type="button" class="btn btn-sm">重新整理</button>
+          </div>
+          <div class="row-2">
+            <div class="field">
+              <label for="input-trends-sort">文章排序</label>
+              <select id="input-trends-sort">
+                <option value="top" selected>熱門優先 (Top)</option>
+                <option value="recent">最新優先 (Recent)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="input-trends-limit">每個關鍵字擷取篇數</label>
+              <input id="input-trends-limit" type="number" min="1" max="50" value="10" />
+            </div>
+          </div>
+          <div class="checks" style="margin-bottom: 12px;">
+            <label class="check-item">
+              <input id="input-trends-include-posts" type="checkbox" checked /> 同步擷取各關鍵字前 N 篇貼文
+            </label>
+            <label class="check-item">
+              <input id="input-trends-show-browser" type="checkbox" /> 顯示瀏覽器視窗（除錯用）
+            </label>
+          </div>
+          <div class="actions">
+            <button id="btn-fetch-official-trends" type="button" class="btn btn-primary">抓取官方趨勢 Top 10</button>
+          </div>
+          <div id="trends-official-banner" class="alert info hidden" style="margin-top: 12px;">
+            此帳號目前未開放官方趨勢榜單，請使用右側自訂關注關鍵字功能。
+          </div>
+        </section>
+
+        <section class="panel" aria-label="自訂關注關鍵字擷取">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">自訂關注關鍵字</h2>
+              <div class="hint">輸入任意議題或品牌關鍵字，直接擷取前 N 篇熱門／最新貼文</div>
+            </div>
+          </div>
+          <form id="trends-keyword-form" novalidate>
+            <div class="field">
+              <label for="input-trend-keyword">關鍵字 (1~64 字元)</label>
+              <input id="input-trend-keyword" type="text" maxlength="64" placeholder="例如：AI Agent、Threads、台灣科技..." autocomplete="off" required />
+            </div>
+            <div class="row-2">
+              <div class="field">
+                <label for="input-kw-sort">貼文排序</label>
+                <select id="input-kw-sort">
+                  <option value="top" selected>熱門 (Top)</option>
+                  <option value="recent">最新 (Recent)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="input-kw-limit">擷取篇數 (1~50)</label>
+                <input id="input-kw-limit" type="number" min="1" max="50" value="10" />
+              </div>
+            </div>
+            <div class="actions">
+              <button id="btn-fetch-keyword-posts" type="submit" class="btn btn-primary">擷取關鍵字貼文</button>
+            </div>
+          </form>
+        </section>
+      </div>
+
+      <section class="panel" aria-label="趨勢與關注關鍵字清單">
         <div class="panel-head">
-          <h2 class="panel-title">趨勢關鍵字雷達</h2>
+          <div>
+            <h2 class="panel-title">關鍵字快取與貼文檢視</h2>
+            <div class="hint" id="trends-cache-meta">尚未載入趨勢快取資料</div>
+          </div>
+          <div id="trends-viewer-actions" class="actions hidden" style="margin-top: 0;">
+            <button id="btn-trend-sort-top" type="button" class="btn btn-sm btn-primary">熱門貼文</button>
+            <button id="btn-trend-sort-recent" type="button" class="btn btn-sm">最新貼文</button>
+            <button id="btn-trend-to-analytics" type="button" class="btn btn-sm btn-primary">統計／AI 分析 →</button>
+          </div>
         </div>
-        <div id="trends-root" class="empty-state">趨勢關鍵字雷達模組準備中（將於後續階段提供官方 Top 10 趨勢榜單與自訂關注關鍵字擷取功能）。</div>
+        <div id="trends-keywords-list" class="accounts-list" style="margin-bottom: 14px;">
+          <div class="empty-state">尚未有趨勢或自訂關鍵字資料，請由上方發起擷取。</div>
+        </div>
+        <div id="trends-posts-list"></div>
       </section>
     </div>
 
     <div id="panel-tab-replies" class="hidden" role="tabpanel">
-      <section class="panel" aria-label="單篇回應深度爬蟲">
+      <div class="grid-2" style="margin-bottom: 16px;">
+        <section class="panel" aria-label="單篇回應深度爬蟲設定">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">單篇回應深度爬蟲</h2>
+              <div class="hint">輸入 Threads 貼文連結，支援熱門／最新排序切換、1~2 層回覆樹擷取與多格式匯出</div>
+            </div>
+          </div>
+          <form id="replies-form" novalidate>
+            <div class="field">
+              <label for="input-reply-url">貼文網址或分享連結 (Threads Post / Share URL)</label>
+              <input id="input-reply-url" type="text" placeholder="貼上 Threads 分享連結（支援 @帳號/post/代碼、/t/代碼 或含文字分享）" autocomplete="off" required />
+            </div>
+            <div class="row-2">
+              <div class="field">
+                <label for="input-reply-sort">回應排序</label>
+                <select id="input-reply-sort">
+                  <option value="top" selected>熱門優先 (Top)</option>
+                  <option value="recent">最新優先 (Recent)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="input-reply-depth">深入層級</label>
+                <select id="input-reply-depth">
+                  <option value="1" selected>第 1 層（直接回覆）</option>
+                  <option value="2">第 2 層（含熱門子回覆）</option>
+                </select>
+              </div>
+            </div>
+            <div class="row-2">
+              <div class="field">
+                <label for="input-reply-max">最多擷取回應數（0 = 全部）</label>
+                <input id="input-reply-max" type="number" min="0" max="50000" value="100" />
+              </div>
+              <div class="field">
+                <label for="input-reply-child-threads">第 2 層最多造訪子串數</label>
+                <input id="input-reply-child-threads" type="number" min="1" max="30" value="15" />
+              </div>
+            </div>
+            <div class="row-2">
+              <div class="field">
+                <label for="input-reply-max-idle">空轉停止上限</label>
+                <input id="input-reply-max-idle" type="number" min="1" max="50" value="5" />
+              </div>
+              <div class="field" style="justify-content: flex-end; padding-top: 20px;">
+                <label class="check-item" style="font-weight: 400;">
+                  <input id="input-reply-show-browser" type="checkbox" /> 顯示瀏覽器視窗（除錯用）
+                </label>
+              </div>
+            </div>
+            <div class="actions">
+              <button id="btn-start-replies" type="submit" class="btn btn-primary">開始擷取回應</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="panel" aria-label="已存單篇回應快取清單">
+          <div class="panel-head">
+            <h2 class="panel-title">已存單篇回應清單</h2>
+            <button id="btn-replies-refresh" type="button" class="btn btn-sm">重新整理</button>
+          </div>
+          <div id="replies-cache-list" class="accounts-list">
+            <div class="empty-state">尚未有已儲存的單篇回應資料。</div>
+          </div>
+        </section>
+      </div>
+
+      <section class="panel" aria-label="單篇回應樹狀檢視器">
         <div class="panel-head">
-          <h2 class="panel-title">單篇回應深度爬蟲</h2>
+          <div>
+            <h2 class="panel-title" id="replies-viewer-title">回應樹狀檢視</h2>
+            <div class="hint" id="replies-viewer-meta">請從右上角選擇已存快取，或發起單篇回應擷取任務</div>
+          </div>
+          <div id="replies-viewer-actions" class="actions hidden" style="margin-top: 0;">
+            <a id="btn-reply-exp-json" class="btn btn-sm" href="#">JSON</a>
+            <a id="btn-reply-exp-md" class="btn btn-sm" href="#">Markdown</a>
+            <a id="btn-reply-exp-csv" class="btn btn-sm" href="#">CSV</a>
+            <a id="btn-reply-exp-xlsx" class="btn btn-sm" href="#">Excel (.xlsx)</a>
+            <button id="btn-reply-to-analytics" type="button" class="btn btn-sm btn-primary">統計／AI 分析 →</button>
+          </div>
         </div>
-        <div id="replies-root" class="empty-state">單篇回應深度爬蟲模組準備中（將於後續階段提供單篇貼文網址擷取、層級樹狀檢視與多格式匯出功能）。</div>
+        <div id="replies-viewer-empty" class="empty-state">尚未載入任何單篇回應資料。</div>
+        <div id="replies-viewer-content" class="hidden">
+          <div id="replies-root-post" class="reply-root-card"></div>
+          <div class="toolbar">
+            <input id="replies-search" type="search" placeholder="搜尋回應內容或帳號..." style="flex: 1; min-width: 220px;" />
+            <div class="hint" id="replies-count"></div>
+          </div>
+          <div id="replies-tree-list" class="replies-tree-list"></div>
+          <div id="replies-pagination" class="pagination hidden">
+            <select id="replies-page-size" aria-label="每頁顯示則數">
+              <option value="30" selected>每頁 30 則</option>
+              <option value="50">每頁 50 則</option>
+              <option value="100">每頁 100 則</option>
+            </select>
+            <button id="btn-replies-prev" type="button" class="btn btn-sm">上一頁</button>
+            <span id="replies-page-info" class="hint"></span>
+            <select id="replies-page-jump" aria-label="快速跳至第幾頁"></select>
+            <button id="btn-replies-next" type="button" class="btn btn-sm">下一頁</button>
+          </div>
+        </div>
       </section>
     </div>
 
     <div id="panel-tab-analytics" class="hidden" role="tabpanel">
+      <section id="analytics-llm-panel" class="panel" aria-label="AI 爆文與輿論洞察報告" style="margin-bottom: 16px;">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">AI 模型與 API Key 設定（可先設定後再跑資料）</h2>
+            <div class="hint">純記憶體 API Key（絕不寫入磁碟），支援 Gemini、OpenAI 相容介面與本機 Ollama</div>
+          </div>
+          <span id="llm-key-badge" class="count-badge">尚未設定金鑰</span>
+        </div>
+
+        <div class="row-2" style="margin-bottom: 10px;">
+          <div class="field">
+            <label for="llm-provider">AI 模型供應商</label>
+            <select id="llm-provider">
+              <option value="gemini" selected>Google Gemini (REST API)</option>
+              <option value="openai_compatible">OpenAI 相容 / 本機 Ollama</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="llm-model">模型名稱（可選預設或自行輸入）</label>
+            <input id="llm-model" type="text" list="llm-model-presets" value="gemini-4-hydrogen" placeholder="gemini-4-hydrogen / gemini-4-neon / gpt-4o-mini / llama3.2" autocomplete="off" />
+            <datalist id="llm-model-presets">
+              <option value="gemini-4-hydrogen">Gemini 4 Hydrogen（預設推薦・免費／付費皆支援）</option>
+              <option value="gemini-4-neon">Gemini 4 Neon</option>
+              <option value="gemini-4-carbon">Gemini 4 Carbon</option>
+              <option value="gemini-4-argon">Gemini 4 Argon</option>
+              <option value="gpt-4o-mini">OpenAI GPT-4o Mini</option>
+              <option value="llama3.2">Ollama Llama 3.2</option>
+            </datalist>
+          </div>
+        </div>
+
+        <div id="llm-openai-row" class="row-2 hidden" style="margin-bottom: 10px;">
+          <div class="field">
+            <label for="llm-base-url">Base URL（如 https://api.openai.com/v1 或本機 Ollama）</label>
+            <input id="llm-base-url" type="url" placeholder="http://127.0.0.1:11434/v1/chat/completions" autocomplete="off" />
+          </div>
+          <div class="field" style="justify-content: flex-end; padding-top: 20px;">
+            <label class="check-item" style="font-weight: 400;">
+              <input id="llm-local-ollama" type="checkbox" /> 允許本機 Ollama (127.0.0.1 / localhost)
+            </label>
+          </div>
+        </div>
+
+        <div class="row-2" style="margin-bottom: 12px;">
+          <div class="field">
+            <label for="llm-api-key">API Key（僅暫存於記憶體，本機 Ollama 可留空）</label>
+            <input id="llm-api-key" type="password" placeholder="輸入新 API Key（不回顯、不落盤）" autocomplete="new-password" />
+          </div>
+          <div class="field" style="justify-content: flex-end; padding-top: 20px;">
+            <div class="actions" style="margin-top: 0;">
+              <button id="btn-llm-save-config" type="button" class="btn btn-sm btn-primary">儲存連線設定</button>
+              <button id="btn-llm-clear-key" type="button" class="btn btn-sm">清除記憶體金鑰</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="row-2" style="border-top: 1px solid var(--border); padding-top: 12px; margin-bottom: 10px;">
+          <div class="field">
+            <label for="llm-analysis-mode">分析模式</label>
+            <select id="llm-analysis-mode">
+              <option value="auto" selected>智慧自動判斷（依資料來源自動選擇最佳維度・推薦）</option>
+              <option value="viral">爆文結構拆解（Hook / 痛點 / 敘事 / CTA）</option>
+              <option value="sentiment">輿論風向與情緒光譜（立場 / 爭點 / 質疑）</option>
+              <option value="strategy">帳號定位與內容選題策略（人設 / 支柱 / 藍海切角）</option>
+              <option value="needs">受眾痛點與商機需求挖掘（高頻疑問 / 許願 / FAQ）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="llm-top-n">分析貼文數 (Top 1~50)</label>
+            <input id="llm-top-n" type="number" min="1" max="50" value="20" />
+          </div>
+        </div>
+
+        <div class="field" style="margin-bottom: 12px;">
+          <label for="llm-custom-prompt">補充分析要求（選填，最多 1500 字元）</label>
+          <textarea id="llm-custom-prompt" rows="2" maxlength="1500" placeholder="例如：請特別歸納出適合 B2B 軟體產品的開頭句型..."></textarea>
+        </div>
+
+        <div class="actions" style="margin-bottom: 12px;">
+          <button id="btn-llm-analyze" type="button" class="btn btn-primary">開始 AI 深度分析</button>
+          <button id="btn-llm-cancel" type="button" class="btn btn-danger hidden">取消分析</button>
+          <span id="llm-status-text" class="hint"></span>
+        </div>
+
+        <div id="llm-inline-alert" class="alert hidden" role="status" style="margin-bottom: 12px;"></div>
+
+        <div id="analytics-llm-root" class="empty-state">尚未執行 AI 分析；設定好金鑰並載入下方資料來源後，點擊「開始 AI 深度分析」即可產生報告。</div>
+      </section>
+
       <section class="panel" aria-label="數據視覺化與報表匯出控制面板" style="margin-bottom: 16px;">
         <div class="panel-head">
           <div>
@@ -378,8 +659,11 @@
             </select>
           </div>
           <div class="analytics-field analytics-field-grow hidden" id="analytics-custom-wrap">
-            <label for="analytics-source-input" id="analytics-custom-label">來源識別碼</label>
-            <input id="analytics-source-input" class="input" type="text" placeholder="請輸入關鍵字或貼文代碼 (post_code)..." autocomplete="off" />
+            <label for="analytics-custom-select" id="analytics-custom-label">選擇已存來源</label>
+            <select id="analytics-custom-select" aria-label="選擇已存來源">
+              <option value="">載入清單中...</option>
+            </select>
+            <input id="analytics-source-input" class="input" type="text" placeholder="或手動輸入關鍵字 / 貼文代碼 (post_code)..." autocomplete="off" style="margin-top: 6px;" />
           </div>
           <button id="btn-analytics-load" type="button" class="btn btn-primary">產生統計圖表</button>
         </div>
@@ -492,13 +776,6 @@
           </div>
           <div id="analytics-top-posts" class="top-posts-list"></div>
         </section>
-
-        <section id="analytics-llm-panel" class="panel" aria-label="AI 爆文與輿論洞察報告">
-          <div class="panel-head">
-            <h3 class="panel-title">AI 爆文結構與輿論洞察分析</h3>
-          </div>
-          <div id="analytics-llm-root" class="empty-state">AI 爆文與輿論洞察模組將於後續階段啟用（支援純記憶體 API Key 接入 Gemini / OpenAI 相容介面與本機 Ollama）。</div>
-        </section>
       </div>
     </div>
   </div>
@@ -529,12 +806,13 @@
   <script>
     (() => {
       "use strict";
-      const PAGE_SIZE = 30;
       const POLL_MS = 1000;
       const LABELS = { all: "全部", threads: "串文", replies: "回覆", media: "影音內容", reposts: "轉發" };
       const STAGE_LABELS = {
         idle: "待機中", launching_browser: "啟動本機瀏覽器", waiting_login: "等待手動登入 Threads",
         scraping_tab: "擷取分頁貼文中", expanding_threads: "展開長串文續篇中",
+        fetching_trends: "擷取趨勢關鍵字中", scraping_keyword_posts: "擷取關鍵字貼文中",
+        scraping_replies: "擷取單篇回應中", expanding_reply_depth: "深入第 2 層子回覆中",
         waiting_confirm: "等待使用者確認", exporting: "寫入匯出檔案中", done: "完成"
       };
       const STATUS_LABELS = {
@@ -544,7 +822,7 @@
 
       const state = {
         pollTimer: null, isBusy: false, activeUsername: null,
-        payload: null, activeTab: "all", page: 1, filteredPosts: [],
+        payload: null, activeTab: "all", page: 1, pageSize: 30, filteredPosts: [],
         pendingScrapeBody: null, waitingConfirmOpen: false, focusSinceAfterStop: false
       };
       const $ = (id) => document.getElementById(id);
@@ -655,10 +933,28 @@
 
       function updateBusyControls(isBusy) {
         state.isBusy = isBusy;
-        $("btn-login").disabled = isBusy;
-        $("btn-start").disabled = isBusy;
-        document.querySelectorAll(".btn-quick-scrape").forEach((el) => { el.disabled = isBusy; });
-        setPill("pill-busy", "txt-busy", isBusy ? "warn" : "ok", isBusy ? "任務執行中" : "系統待機中");
+        const busyIds = [
+          "btn-login",
+          "btn-start",
+          "btn-start-replies",
+          "btn-fetch-official-trends",
+          "btn-fetch-keyword-posts"
+        ];
+        busyIds.forEach((id) => {
+          const el = $(id);
+          if (!el) return;
+          el.disabled = isBusy;
+          el.title = isBusy ? "目前有背景工作執行中，請等待完成或先中斷任務" : "";
+        });
+        document.querySelectorAll(".btn-quick-scrape").forEach((el) => {
+          el.disabled = isBusy;
+          el.title = isBusy ? "目前有背景工作執行中，請等待完成或先中斷任務" : "";
+        });
+        const busyBanner = $("global-busy-banner");
+        if (busyBanner) {
+          busyBanner.classList.toggle("hidden", !isBusy);
+        }
+        setPill("pill-busy", "txt-busy", isBusy ? "warn" : "ok", isBusy ? "任務執行中（已鎖定其他工作）" : "系統待機中");
       }
 
       async function refreshHealth() {
@@ -803,7 +1099,13 @@
         if (!st || (st.status === "idle" && (!st.logs || st.logs.length === 0))) return;
         $("progress-panel").classList.remove("hidden");
 
-        const typeLabel = st.task_type === "login" ? "Threads 手動登入" : st.task_type === "scrape" ? "貼文抓取任務" : "系統任務";
+        const typeLabel = st.task_type === "login"
+          ? "Threads 手動登入"
+          : st.task_type === "scrape"
+            ? "貼文抓取任務"
+            : st.task_type === "replies_scrape"
+              ? "單篇回應深度爬蟲"
+              : "系統任務";
         $("prog-title").textContent = `${typeLabel}（${STATUS_LABELS[st.status] || st.status}）`;
 
         const pct = Math.max(0, Math.min(100, Number(st.progress_pct || 0)));
@@ -955,6 +1257,26 @@
                 const sinceEl = $("input-since");
                 sinceEl.scrollIntoView({ behavior: "smooth", block: "center" });
                 sinceEl.focus();
+              }
+            } else if (st.task_type === "replies_scrape" && st.result_id) {
+              state.focusSinceAfterStop = false;
+              if (st.status === "completed") {
+                showAlert("success", `貼文 ${st.result_id} 回應擷取完成，已自動載入樹狀檢視。`);
+              } else {
+                showAlert("info", `任務已中斷並儲存貼文 ${st.result_id} 已擷取的回應。`);
+              }
+              if (window.ThreadsReplies && typeof window.ThreadsReplies.onTaskFinished === "function") {
+                await window.ThreadsReplies.onTaskFinished(st);
+              }
+            } else if (st.task_type === "trends_fetch" || st.task_type === "trend_posts") {
+              state.focusSinceAfterStop = false;
+              if (st.status === "completed") {
+                showAlert("success", "趨勢／關鍵字貼文擷取完成。");
+              } else {
+                showAlert("info", "趨勢擷取已中斷並保存已完成結果。");
+              }
+              if (window.ThreadsTrends && typeof window.ThreadsTrends.onTaskFinished === "function") {
+                await window.ThreadsTrends.onTaskFinished(st);
               }
             } else if (st.status === "cancelled") {
               state.focusSinceAfterStop = false;
@@ -1184,7 +1506,8 @@
 
         state.filteredPosts = filtered;
         const total = filtered.length;
-        const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+        const pageSize = Number(state.pageSize) || 30;
+        const totalPages = Math.max(1, Math.ceil(total / pageSize));
         state.page = Math.max(1, Math.min(state.page, totalPages));
         $("viewer-count").textContent = `顯示 ${total} 篇`;
 
@@ -1198,9 +1521,9 @@
           return;
         }
 
-        const startIdx = (state.page - 1) * PAGE_SIZE;
+        const startIdx = (state.page - 1) * pageSize;
         const frag = document.createDocumentFragment();
-        filtered.slice(startIdx, startIdx + PAGE_SIZE).forEach((p, idx) => {
+        filtered.slice(startIdx, startIdx + pageSize).forEach((p, idx) => {
           const card = document.createElement("article");
           card.className = "post-card";
 
@@ -1257,6 +1580,17 @@
           }
           const statsActions = document.createElement("div");
           statsActions.className = "post-stats-actions";
+          const repBtn = document.createElement("button");
+          repBtn.type = "button";
+          repBtn.className = "btn btn-sm post-replies-btn";
+          repBtn.textContent = "抓這篇回應 →";
+          repBtn.addEventListener("click", () => {
+            if (window.ThreadsReplies && typeof window.ThreadsReplies.openPostUrl === "function") {
+              window.ThreadsReplies.openPostUrl(p.url || "");
+            } else if (window.ThreadsTabs && typeof window.ThreadsTabs.switchTo === "function") {
+              window.ThreadsTabs.switchTo("replies");
+            }
+          });
           const anaBtn = document.createElement("button");
           anaBtn.type = "button";
           anaBtn.className = "btn btn-sm post-analytics-btn";
@@ -1269,7 +1603,7 @@
               window.ThreadsTabs.switchTo("analytics");
             }
           });
-          statsActions.appendChild(anaBtn);
+          statsActions.append(repBtn, anaBtn);
           stats.append(statsLeft, statsActions);
           card.appendChild(stats);
           frag.appendChild(card);
@@ -1277,11 +1611,24 @@
 
         listEl.replaceChildren(frag);
         const pagEl = $("pagination");
-        if (totalPages > 1) {
+        if (total > 0) {
           pagEl.classList.remove("hidden");
-          $("page-info").textContent = `第 ${state.page} / ${totalPages} 頁（每頁 ${PAGE_SIZE} 篇）`;
+          $("page-info").textContent = `第 ${state.page} / ${totalPages} 頁（共 ${total} 篇）`;
           $("btn-prev-page").disabled = state.page <= 1;
           $("btn-next-page").disabled = state.page >= totalPages;
+          const jumpEl = $("viewer-page-jump");
+          if (jumpEl) {
+            const jumpFrag = document.createDocumentFragment();
+            for (let pIdx = 1; pIdx <= totalPages; pIdx += 1) {
+              const opt = document.createElement("option");
+              opt.value = String(pIdx);
+              opt.textContent = `跳至第 ${pIdx} 頁`;
+              jumpFrag.appendChild(opt);
+            }
+            jumpEl.replaceChildren(jumpFrag);
+            jumpEl.value = String(state.page);
+            jumpEl.disabled = totalPages <= 1;
+          }
         } else {
           pagEl.classList.add("hidden");
         }
@@ -1345,13 +1692,34 @@
           }
         });
         $("btn-next-page").addEventListener("click", () => {
-          const totalPages = Math.max(1, Math.ceil(state.filteredPosts.length / PAGE_SIZE));
+          const pageSize = Number(state.pageSize) || 30;
+          const totalPages = Math.max(1, Math.ceil(state.filteredPosts.length / pageSize));
           if (state.page < totalPages) {
             state.page += 1;
             renderPostsList();
             $("viewer-tabs").scrollIntoView({ behavior: "smooth", block: "start" });
           }
         });
+        if ($("viewer-page-size")) {
+          $("viewer-page-size").addEventListener("change", (ev) => {
+            const val = Number(ev.target.value);
+            state.pageSize = [30, 50, 100].includes(val) ? val : 30;
+            state.page = 1;
+            renderPostsList();
+          });
+        }
+        if ($("viewer-page-jump")) {
+          $("viewer-page-jump").addEventListener("change", (ev) => {
+            const pageSize = Number(state.pageSize) || 30;
+            const totalPages = Math.max(1, Math.ceil(state.filteredPosts.length / pageSize));
+            const targetPage = Math.max(1, Math.min(totalPages, Number(ev.target.value) || 1));
+            if (targetPage !== state.page) {
+              state.page = targetPage;
+              renderPostsList();
+              $("viewer-tabs").scrollIntoView({ behavior: "smooth", block: "start" });
+            }
+          });
+        }
       }
 
       async function init() {
@@ -1369,6 +1737,12 @@
           // 初始狀態查詢失敗時維持待機畫面
         }
       }
+
+      window.ThreadsApp = {
+        pollStatusOnce,
+        updateBusyControls,
+        refreshHealth
+      };
 
       document.addEventListener("DOMContentLoaded", init);
     })();
