@@ -640,10 +640,29 @@
     hideGlobalAlert();
 
     try {
+      const prevType = analyticsState.sourceType;
+      const prevId = analyticsState.sourceId;
       const query = `source_type=${encodeURIComponent(sourceType)}&source_id=${encodeURIComponent(cleanedId)}`;
       const stats = await apiJson(`/api/analytics/stats?${query}`);
-      analyticsState.sourceType = stats.source_type || sourceType;
-      analyticsState.sourceId = stats.source_id || cleanedId;
+      const nextType = stats.source_type || sourceType;
+      const nextId = stats.source_id || cleanedId;
+      if (prevType !== nextType || prevId !== nextId) {
+        analyticsState.llmReportMarkdown = null;
+        const rootEl = $("analytics-llm-root");
+        if (rootEl) {
+          rootEl.className = "empty-state";
+          rootEl.textContent = "尚未執行 AI 深度分析。請先載入統計圖表後，點擊「執行 AI 深度分析」按鈕。";
+        }
+        const statusEl = $("llm-status-text");
+        if (statusEl) statusEl.textContent = "";
+        const llmAlert = $("llm-alert-box");
+        if (llmAlert) {
+          llmAlert.style.display = "none";
+          llmAlert.textContent = "";
+        }
+      }
+      analyticsState.sourceType = nextType;
+      analyticsState.sourceId = nextId;
       renderAnalyticsDashboard(stats);
     } catch (err) {
       showGlobalAlert("error", `載入統計分析失敗：${err.message}`);
