@@ -862,7 +862,7 @@ def build_llm_prompt(
     source_id: str,
     analysis_mode: str,
     posts: list[dict[str, Any]],
-    top_n: int = 20,
+    top_n: int | str = 50,
     custom_prompt: str | None = None,
 ) -> str:
     """建構具備隨機 XML 邊界隔離與語意雜訊清洗的 LLM 分析提示詞。"""
@@ -897,10 +897,12 @@ def build_llm_prompt(
         cleaned_pool.append((eng, post))
 
     # 僅在清洗後完全無任何有效樣本時，才從原高互動樣本補齊保底，避免把過濾掉的雜訊塞回 Prompt
+    is_all = isinstance(top_n, str) and top_n.strip().upper() == "ALL"
     if not cleaned_pool and fallback_pool:
-        cleaned_pool.extend(fallback_pool[: min(5, top_n)])
+        fallback_limit = 5 if is_all else min(5, int(top_n))
+        cleaned_pool.extend(fallback_pool[:fallback_limit])
 
-    selected = cleaned_pool[:top_n]
+    selected = cleaned_pool if is_all else cleaned_pool[: int(top_n)]
 
     nonce = secrets.token_hex(4)
     tag = f"untrusted_posts_{nonce}"
@@ -1031,7 +1033,7 @@ async def start_llm_analysis_task(
     source_type: str,
     source_id: str,
     analysis_mode: str,
-    top_n: int = 20,
+    top_n: int | str = 50,
     custom_prompt: str | None = None,
 ) -> str:
     """發起背景非同步 LLM 分析任務（受獨立 _llm_lock 保護），回傳 llm_task_id。"""
@@ -1040,8 +1042,11 @@ async def start_llm_analysis_task(
     norm_mode = str(analysis_mode or "").strip().lower()
     if norm_mode not in ("auto", "viral", "sentiment", "strategy", "needs"):
         raise ValueError("analysis_mode 僅允許 auto、viral、sentiment、strategy 或 needs")
-    if not (1 <= top_n <= 50):
-        raise ValueError("top_n 必須介於 1 至 50")
+    if isinstance(top_n, str):
+        if top_n.strip().upper() != "ALL":
+            raise ValueError("top_n 必須為 1 至 100 的整數或 'ALL'")
+    elif not (1 <= top_n <= 100):
+        raise ValueError("top_n 必須介於 1 至 100")
 
     norm_type, valid_id, posts = _load_posts_for_source(source_type, source_id)
     if not posts:

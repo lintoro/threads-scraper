@@ -2127,7 +2127,20 @@
             return;
           }
           const mode = $("llm-analysis-mode") ? $("llm-analysis-mode").value : "auto";
-          const topN = Number($("llm-top-n") ? $("llm-top-n").value : 20) || 20;
+          const rawTopN = String($("llm-top-n") ? $("llm-top-n").value : "50").trim();
+          let topNPayload = 50;
+          if (rawTopN.toUpperCase() === "ALL") {
+            const confirmed = window.confirm(
+              "警告：您選擇分析「全部 (ALL)」文章，這可能會消耗大量 Token，並導致處理時間大幅增加或逾時。\n\n確定要繼續執行全部文章的 AI 深度分析嗎？"
+            );
+            if (!confirmed) return;
+            topNPayload = "ALL";
+          } else {
+            const parsed = Number(rawTopN);
+            const clamped = Number.isFinite(parsed) && parsed >= 1 ? Math.min(100, Math.floor(parsed)) : 50;
+            if ($("llm-top-n")) $("llm-top-n").value = String(clamped);
+            topNPayload = clamped;
+          }
           const customPrompt = ($("llm-custom-prompt") ? $("llm-custom-prompt").value : "").trim();
           setLlmRunningUi(true, "正在同步設定並啟動 AI 分析...");
           // 若使用者剛貼上 API Key 或修改模型而未先按「儲存連線設定」，自動先儲存一次
@@ -2138,7 +2151,7 @@
               source_type: src.sourceType,
               source_id: src.sourceId,
               analysis_mode: mode,
-              top_n: Math.max(1, Math.min(50, topN)),
+              top_n: topNPayload,
               custom_prompt: customPrompt || null
             })
           });

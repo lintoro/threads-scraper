@@ -715,7 +715,7 @@ class LlmAnalyzeRequest(BaseModel):
     source_type: str
     source_id: str
     analysis_mode: Literal["auto", "viral", "sentiment", "strategy", "needs"] = "auto"
-    top_n: int = Field(default=20, ge=1, le=50)
+    top_n: int | Literal["ALL"] = Field(default=50)
     custom_prompt: str | None = Field(default=None, max_length=1500)
 
     @field_validator("source_type")
