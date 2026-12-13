@@ -408,3 +408,48 @@ class TestDottedUsernameSaveAndLoad:
         assert loaded["username"] == "rise.nishino"
         assert loaded["total_posts"] == 2
 
+
+class TestAtomicWriteText:
+    """測試 _atomic_write_text 在 Windows 檔案鎖定時的重試與降級寫入。"""
+
+    def test_retries_transient_permission_error_and_succeeds(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """os.replace 前幾次發生 PermissionError 時應重試並成功寫入。"""
+        target = tmp_path / "out.html"
+        real_replace = exporter.os.replace
+        attempts = {"count": 0}
+
+        def flaky_replace(src: Any, dst: Any) -> None:
+            attempts["count"] += 1
+            if attempts["count"] < 3:
+                raise PermissionError(5, "存取被拒。")
+            real_replace(src, dst)
+
+        monkeypatch.setattr(exporter.os, "replace", flaky_replace)
+        monkeypatch.setattr(exporter.time, "sleep", lambda _sec: None)
+
+        exporter._atomic_write_text(target, "<html>ok</html>")
+
+        assert attempts["count"] == 3
+        assert target.read_text(encoding="utf-8") == "<html>ok</html>"
+        assert list(tmp_path.glob("*.tmp")) == []
+
+    def test_fallbacks_to_direct_write_when_os_replace_keeps_failing(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """若 os.replace 連續失敗，應降級直接寫入目標檔並清除 .tmp 暫存檔。"""
+        target = tmp_path / "out.html"
+        target.write_text("old", encoding="utf-8")
+
+        def always_locked(_src: Any, _dst: Any) -> None:
+            raise PermissionError(5, "存取被拒。")
+
+        monkeypatch.setattr(exporter.os, "replace", always_locked)
+        monkeypatch.setattr(exporter.time, "sleep", lambda _sec: None)
+
+        exporter._atomic_write_text(target, "<html>new</html>")
+
+        assert target.read_text(encoding="utf-8") == "<html>new</html>"
+        assert list(tmp_path.glob("*.tmp")) == []
+

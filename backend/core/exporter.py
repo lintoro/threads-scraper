@@ -10,6 +10,7 @@ import math
 import os
 import re
 import shutil
+import time
 import uuid
 import zipfile
 from collections.abc import Sequence
@@ -70,18 +71,32 @@ _CSV_COLUMNS = (
 
 
 def _atomic_write_text(target_path: Path, content: str, encoding: str = "utf-8") -> None:
-    """使用同目錄暫存檔搭配 os.replace 原子寫入檔案，避免半截讀取問題。"""
+    """使用同目錄暫存檔搭配 os.replace 原子寫入檔案，並重試 Windows 暫時性檔案鎖定。"""
     tmp_path = target_path.with_name(f".{target_path.name}.{uuid.uuid4().hex[:8]}.tmp")
     try:
         tmp_path.write_text(content, encoding=encoding)
-        os.replace(tmp_path, target_path)
-    except Exception:
+        last_err: PermissionError | None = None
+        for attempt in range(5):
+            try:
+                os.replace(tmp_path, target_path)
+                return
+            except PermissionError as exc:
+                last_err = exc
+                if attempt < 4:
+                    time.sleep(0.15)
+        # 若防毒軟體或檔案總管預覽持續鎖定 .tmp 導致 os.replace 失敗，降級直接覆寫目標檔
+        try:
+            target_path.write_text(content, encoding=encoding)
+        except PermissionError as exc:
+            raise PermissionError(
+                f"無法寫入檔案 {target_path}，請確認該檔案未在其他程式中開啟或被防毒軟體鎖定。"
+            ) from (last_err or exc)
+    finally:
         if tmp_path.exists():
             try:
                 tmp_path.unlink()
             except OSError:
                 pass
-        raise
 
 
 def _sanitize_spreadsheet_cell(value: Any) -> str:
