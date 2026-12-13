@@ -35,9 +35,17 @@ uv sync
 uv run ruff check .
 uv run pytest -q
 ```
-預期結果：`All checks passed!` 與 `228 passed`。
+預期結果：`All checks passed!` 與 `230 passed`。
 
 ### Step 3.5：v3.0.0 異地接續開發狀態摘要
+- **最新提交**：`daf113a`（2026-12-13 晚間收工狀態）
+- **今日完成項目**：
+  1. `16c2baa`：修正 Windows 下 `exporter.py` `_atomic_write_text` 因防毒軟體/檔案總管預覽鎖定導致 `PermissionError [WinError 5]` 問題（加入 5 次重試與安全降級寫入，並補齊 2 項單元測試）。
+  2. `265fced`：修正「洞察報告」切換不同帳號/關鍵字/貼文分類時，未重設上方 AI 深度分析面板與 `llmReportMarkdown` 導致匯出文不對題的問題。
+  3. `daf113a`：AI 分析貼文數預設改為 `50`、手動輸入數字靜默鎖定上限 `100`，並支援輸入 `ALL`（跳出確認警告後進行全量分析）。
+- **待辦事項**：
+  - 另一台電腦執行 `git pull` 後可直接以 `uv run app.py` 測試上述新功能。
+  - 待所有功能確認穩定後，再統一執行 `uv run python build_exe.py` 重新打包 `dist/ThreadsScraper.exe`（請先關閉執行中的舊版 EXE）。
 - `v3.0.0` Phase 1～4 已全數完工並通過 `uv run ruff check .` 與 `228 passed` 自動化測試，且已完成實機測試：
   - **Phase 3（單篇回應深度爬蟲）**：支援標準 `/@帳號/post/代碼`、`/t/代碼` 與 `/share/代碼` 分享連結及轉址解析，支援 `top`/`recent`、`depth 1~2`、4 格式匯出與分頁 3 樹狀檢視（每頁 `30/50/100` 切換與快速跳頁）。
   - **Phase 4（趨勢關鍵字 & 非同步 LLM 分析）**：支援 `/search` 與首頁側邊欄「最新趨勢話題」DOM 擷取、自訂關鍵字局部更新；純記憶體 API Key（預設 `gemini-4-hydrogen`，亦支援 `openai_compatible` / 本機 Ollama）、SSRF 與 Prompt Injection 隔離、送 LLM 前低資訊口水／表情清洗、`auto`/`viral`/`sentiment`/`strategy`/`needs` 五種分析模式、分頁 4 頂端設定面板與下拉來源選單。
